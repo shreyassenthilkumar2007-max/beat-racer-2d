@@ -535,9 +535,24 @@
           this.shield = this.maxShield;
           this.invulnTimer = 0;
 
+          this.maxEnergy = 100;
+          this.energy = this.maxEnergy;
+
           this.boostTimer = 0;
           this.boostCooldown = 0;
           this.stumbleTimer = 0;
+        }
+
+        hasEnergy(cost) {
+          return this.energy >= cost;
+        }
+
+        consumeEnergy(amount) {
+          this.energy = Math.max(0, this.energy - amount);
+        }
+
+        restoreEnergy(amount) {
+          this.energy = Math.min(this.maxEnergy, this.energy + amount);
         }
 
         update(dt, input, scrollSpeed = 360) {
@@ -575,10 +590,22 @@
             if (this.vx > 0) this.vx = 0;
           }
 
-          // 2. Acceleration, deceleration & beat-timed speed modifiers
-          const accelHeld = input.isHeld("ArrowUp") || input.isHeld("KeyW");
+          // 2. Acceleration, deceleration & energy-managed speed modifiers
+          const accelHeld = (input.isHeld("ArrowUp") || input.isHeld("KeyW")) && this.energy > 0;
           const brakeHeld = input.isHeld("ArrowDown") || input.isHeld("KeyS");
           this.isBraking = brakeHeld && !this.isBoosting();
+
+          if (this.rhythmDriftActive) {
+            this.consumeEnergy(16 * dt);
+            if (this.energy <= 0) {
+              this.stopRhythmDrift();
+            }
+          } else if (accelHeld && !this.isBoosting()) {
+            this.consumeEnergy(12 * dt);
+          } else if (!this.isBoosting()) {
+            // Passive recharge when cruising or braking
+            this.restoreEnergy((this.isBraking ? 16 : 9) * dt);
+          }
 
           let targetSpeed = 1.0;
           if (this.stumbleTimer > 0) {
@@ -1386,22 +1413,30 @@
             this.input.wasPressed("Space");
 
           if (accelPressed) {
-            const result = this.beatSystem.evaluateAction();
-            if (result.onBeat) {
-              this.player.triggerBeatBoost();
-              const earned = this.registerSuccess(result.bonus, result.quality);
-              this.audio.playCollect(this.combo);
-              this.spawnParticles(this.player.x, this.player.y, "#ffbe0b", 16);
-              this.showFeedback(
-                `${result.quality} ACCEL! +${earned}`,
-                result.quality === "PERFECT" ? "#39ff14" : "#ffbe0b"
-              );
-            } else if (result.quality === "MISSED") {
-              this.player.triggerOffBeatPenalty();
-              this.breakCombo(false);
+            const accelCost = 18;
+            if (!this.player.hasEnergy(accelCost)) {
               this.audio.playMiss();
-              this.spawnParticles(this.player.x, this.player.y, "#ff2a85", 10);
-              this.showFeedback("MISSED! COMBO REDUCED", "#ff2a85");
+              this.showFeedback("LOW ENERGY!", "#ffbe0b");
+            } else {
+              const result = this.beatSystem.evaluateAction();
+              if (result.onBeat) {
+                this.player.consumeEnergy(accelCost);
+                this.player.triggerBeatBoost();
+                const earned = this.registerSuccess(result.bonus, result.quality);
+                this.audio.playCollect(this.combo);
+                this.spawnParticles(this.player.x, this.player.y, "#ffbe0b", 16);
+                this.showFeedback(
+                  `${result.quality} ACCEL! +${earned}`,
+                  result.quality === "PERFECT" ? "#39ff14" : "#ffbe0b"
+                );
+              } else if (result.quality === "MISSED") {
+                this.player.consumeEnergy(8);
+                this.player.triggerOffBeatPenalty();
+                this.breakCombo(false);
+                this.audio.playMiss();
+                this.spawnParticles(this.player.x, this.player.y, "#ff2a85", 10);
+                this.showFeedback("MISSED! COMBO REDUCED", "#ff2a85");
+              }
             }
           }
 
@@ -1420,20 +1455,27 @@
             this.input.wasReleased("KeyE");
 
           if (driftPressed && !this.player.rhythmDriftActive) {
-            const result = this.beatSystem.evaluateAction();
-            if (result.onBeat) {
-              let steerDir = 0;
-              if (this.input.isHeld("ArrowLeft") || this.input.isHeld("KeyA")) steerDir -= 1;
-              if (this.input.isHeld("ArrowRight") || this.input.isHeld("KeyD")) steerDir += 1;
-              this.player.startRhythmDrift(steerDir);
-              const earned = this.registerSuccess(result.quality === "PERFECT" ? 140 : 90, result.quality);
-              this.audio.playCollect(this.combo);
-              this.spawnParticles(this.player.x, this.player.y + 24, "#ff2a85", 14);
-              this.showFeedback(`${result.quality} DRIFT! +${earned}`, "#00f0ff");
-            } else if (result.quality === "MISSED") {
-              this.breakCombo(false);
+            const driftCost = 14;
+            if (!this.player.hasEnergy(driftCost)) {
               this.audio.playMiss();
-              this.showFeedback("MISSED DRIFT!", "#ff2a85");
+              this.showFeedback("LOW ENERGY!", "#ffbe0b");
+            } else {
+              const result = this.beatSystem.evaluateAction();
+              if (result.onBeat) {
+                this.player.consumeEnergy(driftCost);
+                let steerDir = 0;
+                if (this.input.isHeld("ArrowLeft") || this.input.isHeld("KeyA")) steerDir -= 1;
+                if (this.input.isHeld("ArrowRight") || this.input.isHeld("KeyD")) steerDir += 1;
+                this.player.startRhythmDrift(steerDir);
+                const earned = this.registerSuccess(result.quality === "PERFECT" ? 140 : 90, result.quality);
+                this.audio.playCollect(this.combo);
+                this.spawnParticles(this.player.x, this.player.y + 24, "#ff2a85", 14);
+                this.showFeedback(`${result.quality} DRIFT! +${earned}`, "#00f0ff");
+              } else if (result.quality === "MISSED") {
+                this.breakCombo(false);
+                this.audio.playMiss();
+                this.showFeedback("MISSED DRIFT!", "#ff2a85");
+              }
             }
           } else if (this.player.rhythmDriftActive && (driftReleased || !driftHeld)) {
             const maintainedBeats = this.player.stopRhythmDrift();
@@ -1466,6 +1508,7 @@
             if (Utils.rectsOverlap(playerBox, entity.getHitbox())) {
               if (entity.type === "gem") {
                 entity.active = false;
+                this.player.restoreEnergy(12);
                 this.registerSuccess(100, "GOOD");
                 this.audio.playCollect(this.combo);
                 this.spawnParticles(entity.x, entity.y, level.primaryColor, 12);
@@ -1824,8 +1867,8 @@
             ctx.restore();
           };
 
-          // 1. Top-Left Panel: Score, Goal, Combo, Speed & Drift status
-          const leftPanelH = this.player.rhythmDriftActive ? 132 : 110;
+          // 1. Top-Left Panel: Score, Goal, Combo, Speed, Energy & Drift status
+          const leftPanelH = this.player.rhythmDriftActive ? 154 : 132;
           drawHudPanel(16, 12, 186, leftPanelH, level.primaryColor);
 
           Utils.drawNeonText(ctx, `SCORE ${this.score}`, 28, 30, {
@@ -1876,12 +1919,29 @@
           Utils.drawRoundedRect(ctx, 118, 89, 70 * speedNorm, 8, 4);
           ctx.fill();
 
+          // Energy resource readout & meter bar
+          const energyPct = Math.round((this.player.energy / this.player.maxEnergy) * 100);
+          const energyColor = energyPct <= 25 ? "#ff2a85" : energyPct <= 50 ? "#ffbe0b" : "#00f0ff";
+          Utils.drawNeonText(ctx, `ENERGY ${energyPct}%`, 28, 116, {
+            font: "bold 13px 'Segoe UI', sans-serif",
+            color: energyColor,
+            glowColor: energyColor,
+            align: "left",
+          });
+
+          ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+          Utils.drawRoundedRect(ctx, 118, 111, 70, 8, 4);
+          ctx.fill();
+          ctx.fillStyle = energyColor;
+          Utils.drawRoundedRect(ctx, 118, 111, 70 * (energyPct / 100), 8, 4);
+          ctx.fill();
+
           if (this.player.rhythmDriftActive) {
             Utils.drawNeonText(
               ctx,
               `DRIFTING (${this.player.driftBeats} BEATS)`,
               28,
-              118,
+              140,
               {
                 font: "bold 13px 'Segoe UI', sans-serif",
                 color: "#ff2a85",
