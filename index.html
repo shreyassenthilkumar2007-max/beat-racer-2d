@@ -933,6 +933,8 @@
           this.score = 0;
           this.bestScore = 0;
           this.combo = 1;
+          this.streak = 0;
+          this.maxCombo = 1;
 
           this.elapsedInLevel = 0;
           this.distanceTraveled = 0;
@@ -963,6 +965,8 @@
           this.levelIndex = 0;
           this.score = 0;
           this.combo = 1;
+          this.streak = 0;
+          this.maxCombo = 1;
           this.startLevel(0);
         }
 
@@ -998,6 +1002,27 @@
           this.feedbackText = text;
           this.feedbackColor = color;
           this.feedbackTimer = 0.75;
+        }
+
+        registerSuccess(basePoints, quality = "GOOD") {
+          this.streak += quality === "PERFECT" ? 2 : 1;
+          this.combo = Utils.clamp(1 + Math.floor(this.streak / 2), 1, 10);
+          this.maxCombo = Math.max(this.maxCombo, this.combo);
+
+          const earned = basePoints * this.combo;
+          this.score += earned;
+          this.bestScore = Math.max(this.bestScore, this.score);
+          return earned;
+        }
+
+        breakCombo(fullReset = false) {
+          if (fullReset) {
+            this.combo = 1;
+            this.streak = 0;
+          } else {
+            this.combo = Math.max(1, Math.floor(this.combo / 2));
+            this.streak = Math.max(0, (this.combo - 1) * 2);
+          }
         }
 
         onBeat(beatNum) {
@@ -1118,21 +1143,19 @@
             const result = this.beatSystem.evaluateAction();
             if (result.onBeat) {
               this.player.triggerBeatBoost();
-              this.combo = Math.min(10, this.combo + 1);
-              this.score += result.bonus * this.combo;
-              this.bestScore = Math.max(this.bestScore, this.score);
+              const earned = this.registerSuccess(result.bonus, result.quality);
               this.audio.playCollect(this.combo);
               this.spawnParticles(this.player.x, this.player.y, "#ffbe0b", 16);
               this.showFeedback(
-                `${result.quality} ACCEL! +${result.bonus * this.combo}`,
+                `${result.quality} ACCEL! +${earned}`,
                 result.quality === "PERFECT" ? "#39ff14" : "#ffbe0b"
               );
             } else if (result.quality === "MISSED") {
               this.player.triggerOffBeatPenalty();
-              this.combo = Math.max(1, Math.floor(this.combo / 2));
+              this.breakCombo(false);
               this.audio.playMiss();
               this.spawnParticles(this.player.x, this.player.y, "#ff2a85", 10);
-              this.showFeedback("MISSED! SLOWED", "#ff2a85");
+              this.showFeedback("MISSED! COMBO REDUCED", "#ff2a85");
             }
           }
 
@@ -1157,13 +1180,12 @@
               if (this.input.isHeld("ArrowLeft") || this.input.isHeld("KeyA")) steerDir -= 1;
               if (this.input.isHeld("ArrowRight") || this.input.isHeld("KeyD")) steerDir += 1;
               this.player.startRhythmDrift(steerDir);
-              this.score += 100 * this.combo;
-              this.bestScore = Math.max(this.bestScore, this.score);
+              const earned = this.registerSuccess(result.quality === "PERFECT" ? 140 : 90, result.quality);
               this.audio.playCollect(this.combo);
               this.spawnParticles(this.player.x, this.player.y + 24, "#ff2a85", 14);
-              this.showFeedback(`${result.quality} DRIFT!`, "#00f0ff");
+              this.showFeedback(`${result.quality} DRIFT! +${earned}`, "#00f0ff");
             } else if (result.quality === "MISSED") {
-              this.combo = Math.max(1, Math.floor(this.combo / 2));
+              this.breakCombo(false);
               this.audio.playMiss();
               this.showFeedback("MISSED DRIFT!", "#ff2a85");
             }
@@ -1173,13 +1195,17 @@
               const exitResult = this.beatSystem.evaluateAction();
               if (exitResult.onBeat) {
                 this.player.triggerBeatBoost();
-                this.combo = Math.min(10, this.combo + 1);
-                const exitBonus = 150 * this.combo;
-                this.score += exitBonus;
-                this.bestScore = Math.max(this.bestScore, this.score);
+                const exitBonus = this.registerSuccess(
+                  exitResult.quality === "PERFECT" ? 200 : 120,
+                  exitResult.quality
+                );
                 this.audio.playCollect(this.combo);
                 this.spawnParticles(this.player.x, this.player.y, "#39ff14", 16);
                 this.showFeedback(`DRIFT BOOST! +${exitBonus}`, "#39ff14");
+              } else if (exitResult.quality === "MISSED") {
+                this.breakCombo(false);
+                this.audio.playMiss();
+                this.showFeedback("DRIFT EXIT MISSED", "#ff2a85");
               }
             }
           }
@@ -1194,15 +1220,14 @@
             if (Utils.rectsOverlap(playerBox, entity.getHitbox())) {
               entity.active = false;
               if (entity.type === "gem") {
-                this.score += 100 * this.combo;
-                this.combo = Math.min(10, this.combo + 1);
-                this.bestScore = Math.max(this.bestScore, this.score);
+                this.registerSuccess(100, "GOOD");
                 this.audio.playCollect(this.combo);
                 this.spawnParticles(entity.x, entity.y, level.primaryColor, 12);
               } else if (this.player.takeHit()) {
-                this.combo = 1;
+                this.breakCombo(true);
                 this.audio.playHit();
                 this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 18);
+                this.showFeedback("COMBO BROKEN!", "#ff2a85");
                 if (this.player.shield <= 0) {
                   this.state = GAME_STATES.GAME_OVER;
                   return;
@@ -1757,7 +1782,7 @@
             this.drawOverlay(
               ctx,
               isFinal ? "ALL LEVELS CLEAR!" : `LEVEL ${level.id} COMPLETE`,
-              `Score: ${this.score}  •  Best: ${this.bestScore}`,
+              `Score: ${this.score}  •  Max Combo: x${this.maxCombo}  •  Best: ${this.bestScore}`,
               isFinal
                 ? "Press ENTER or Click for Menu"
                 : "Press ENTER, SPACE, or Click for Next Level",
@@ -1767,7 +1792,7 @@
             this.drawOverlay(
               ctx,
               "GAME OVER",
-              `Final Score: ${this.score}  •  Best: ${this.bestScore}`,
+              `Final Score: ${this.score}  •  Max Combo: x${this.maxCombo}  •  Best: ${this.bestScore}`,
               "Press ENTER, SPACE, or Click to Retry",
               level.secondaryColor
             );
