@@ -872,11 +872,14 @@
             barrier: { w: 66, h: 26 },
             corner: { w: 58, h: 36 },
             hazard: { w: 54, h: 32 },
+            switch: { w: 58, h: 38 },
+            gate: { w: 120, h: 24 },
           };
           const dim = dimensions[type] || { w: 54, h: 30 };
           this.w = dim.w;
           this.h = dim.h;
           this.active = true;
+          this.opened = false;
         }
 
         update(dt, speed) {
@@ -977,6 +980,51 @@
             ctx.lineTo(0, -1);
             ctx.closePath();
             ctx.fill();
+          } else if (this.type === "switch") {
+            // Environmental Rhythm Switch pad
+            const ringScale = 1 + beatPulse * 0.14;
+            ctx.scale(ringScale, ringScale);
+            ctx.shadowColor = "#00f0ff";
+            ctx.shadowBlur = 16;
+            ctx.fillStyle = "rgba(0, 240, 255, 0.2)";
+            ctx.strokeStyle = "#00f0ff";
+            ctx.lineWidth = 2.5;
+            Utils.drawRoundedRect(ctx, -this.w / 2, -this.h / 2, this.w, this.h, 8);
+            ctx.fill();
+            ctx.stroke();
+
+            Utils.drawNeonText(ctx, "SWITCH", 0, 1, {
+              font: "bold 11px 'Segoe UI', sans-serif",
+              color: "#ffffff",
+              glowColor: "#00f0ff",
+              glowBlur: 8,
+            });
+          } else if (this.type === "gate") {
+            // Laser Gate: red/locked until opened by an environmental switch
+            const gateColor = this.opened ? "#39ff14" : "#ff1744";
+            ctx.shadowColor = gateColor;
+            ctx.shadowBlur = this.opened ? 10 : 18;
+
+            // Left & right gate pylons
+            ctx.fillStyle = "#161a36";
+            ctx.strokeStyle = gateColor;
+            ctx.lineWidth = 2;
+            ctx.fillRect(-this.w / 2, -this.h / 2, 12, this.h);
+            ctx.strokeRect(-this.w / 2, -this.h / 2, 12, this.h);
+            ctx.fillRect(this.w / 2 - 12, -this.h / 2, 12, this.h);
+            ctx.strokeRect(this.w / 2 - 12, -this.h / 2, 12, this.h);
+
+            if (!this.opened) {
+              ctx.fillStyle = "rgba(255, 23, 68, 0.85)";
+              ctx.fillRect(-this.w / 2 + 12, -4, this.w - 24, 8);
+            } else {
+              ctx.strokeStyle = "rgba(57, 255, 20, 0.45)";
+              ctx.setLineDash([6, 6]);
+              ctx.beginPath();
+              ctx.moveTo(-this.w / 2 + 12, 0);
+              ctx.lineTo(this.w / 2 - 12, 0);
+              ctx.stroke();
+            }
           }
 
           ctx.restore();
@@ -1043,6 +1091,7 @@
           this.feedbackColor = "#00f0ff";
           this.feedbackTimer = 0;
           this.shakeTimer = 0;
+          this.safePathTimer = 0;
 
           this.stars = Array.from({ length: 36 }, () => ({
             x: Utils.randRange(0, LOGICAL_WIDTH),
@@ -1083,6 +1132,7 @@
           this.beatSystem.reset(this.currentLevel.bpm);
           this.beatSystem.beatPulse = 1;
           this.feedbackTimer = 0;
+          this.safePathTimer = 0;
           this.state = GAME_STATES.PLAYING;
         }
 
@@ -1205,11 +1255,20 @@
               }
             }
           } else {
-            // Levels 2 & 3: Full 8-beat wave patterns
+            // Levels 2 & 3: Full 8-beat wave patterns + environmental switches & gates
             const gemPattern = [0, 1, 2, 3, 2, 1, 0, 2];
             gemLane = (gemPattern[step] + level.id - 1) % TRACK_CONFIG.laneCount;
 
-            if (step % 2 === 1 || level.id >= 2) {
+            if (beatNum % 8 === 2) {
+              // Place a secondary environmental switch in the gem lane
+              this.entities.push(new TrackEntity("switch", gemLane, TRACK_CONFIG.horizonY - 20));
+            } else if (beatNum % 8 === 5) {
+              // Place a laser gate across the middle lanes (opened by activating the switch!)
+              const gateEntity = new TrackEntity("gate", 1, TRACK_CONFIG.horizonY - 20);
+              gateEntity.x = LOGICAL_WIDTH / 2;
+              gateEntity.opened = this.safePathTimer > 0;
+              this.entities.push(gateEntity);
+            } else if (step % 2 === 1 || level.id >= 2) {
               const obsOffset = step % 4 === 1 ? 2 : 1;
               const candidate = (gemLane + obsOffset) % TRACK_CONFIG.laneCount;
               if (beatNum % 2 === 0 || level.id === 3) {
@@ -1314,6 +1373,9 @@
           if (this.shakeTimer > 0) {
             this.shakeTimer = Math.max(0, this.shakeTimer - dt);
           }
+          if (this.safePathTimer > 0) {
+            this.safePathTimer = Math.max(0, this.safePathTimer - dt);
+          }
 
           this.beatSystem.update(dt, (beatNum) => this.onBeat(beatNum));
 
@@ -1402,25 +1464,55 @@
             if (!entity.active) continue;
 
             if (Utils.rectsOverlap(playerBox, entity.getHitbox())) {
-              entity.active = false;
               if (entity.type === "gem") {
+                entity.active = false;
                 this.registerSuccess(100, "GOOD");
                 this.audio.playCollect(this.combo);
                 this.spawnParticles(entity.x, entity.y, level.primaryColor, 12);
-              } else if (this.player.takeHit()) {
-                this.player.triggerCollisionPenalty();
-                this.beatSystem.triggerDisruption(0.95);
-                this.breakCombo(true);
-                const scorePenalty = Math.min(this.score, 150);
-                this.score -= scorePenalty;
-                this.levelScore = Math.max(0, this.levelScore - scorePenalty);
-                this.shakeTimer = 0.28;
-                this.audio.playHit();
-                this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 20);
-                this.showFeedback(`HIT! -${scorePenalty} & DISRUPTED`, "#ff1744");
-                if (this.player.shield <= 0) {
-                  this.state = GAME_STATES.GAME_OVER;
-                  return;
+              } else if (entity.type === "switch") {
+                entity.active = false;
+                const timedActionActive =
+                  this.player.isBoosting() ||
+                  this.player.rhythmDriftActive ||
+                  this.beatSystem.isInBeatWindow();
+
+                if (timedActionActive) {
+                  this.safePathTimer = 3.8;
+                  for (const other of this.entities) {
+                    if (other.type === "gate") other.opened = true;
+                  }
+                  const bonus = this.registerSuccess(220, "PERFECT");
+                  this.audio.playCollect(this.combo);
+                  this.spawnParticles(entity.x, entity.y, "#39ff14", 20);
+                  this.showFeedback(`SWITCH ACTIVE! GATE OPEN +${bonus}`, "#39ff14");
+                } else {
+                  this.audio.playMiss();
+                  this.showFeedback("NEED BEAT ACTION FOR SWITCH!", "#ffbe0b");
+                }
+              } else if (entity.type === "gate" && entity.opened) {
+                // Safe passage through an opened laser gate
+                continue;
+              } else if (entity.type === "hazard" && this.safePathTimer > 0) {
+                // Safe racing path neutralizes track hazards
+                entity.active = false;
+                this.spawnParticles(entity.x, entity.y, "#39ff14", 10);
+              } else {
+                entity.active = false;
+                if (this.player.takeHit()) {
+                  this.player.triggerCollisionPenalty();
+                  this.beatSystem.triggerDisruption(0.95);
+                  this.breakCombo(true);
+                  const scorePenalty = Math.min(this.score, 150);
+                  this.score -= scorePenalty;
+                  this.levelScore = Math.max(0, this.levelScore - scorePenalty);
+                  this.shakeTimer = 0.28;
+                  this.audio.playHit();
+                  this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 20);
+                  this.showFeedback(`HIT! -${scorePenalty} & DISRUPTED`, "#ff1744");
+                  if (this.player.shield <= 0) {
+                    this.state = GAME_STATES.GAME_OVER;
+                    return;
+                  }
                 }
               }
             }
@@ -1680,6 +1772,19 @@
             }
           }
           ctx.restore();
+
+          // Active Safe Racing Path highlight (triggered by environmental switches)
+          if (this.safePathTimer > 0) {
+            ctx.save();
+            ctx.fillStyle = "rgba(57, 255, 20, 0.09)";
+            ctx.fillRect(
+              TRACK_CONFIG.roadLeft + TRACK_CONFIG.laneWidth,
+              TRACK_CONFIG.horizonY,
+              TRACK_CONFIG.laneWidth * 2,
+              LOGICAL_HEIGHT - TRACK_CONFIG.horizonY
+            );
+            ctx.restore();
+          }
 
           // 9. Simple Track Turns & Turn Indicator
           const turnWave = Math.sin(this.distanceTraveled * 0.0022);
