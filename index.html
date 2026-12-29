@@ -1,0 +1,1000 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Beat Racer</title>
+  <style>
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: radial-gradient(circle at center, #14142b 0%, #06060e 100%);
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      color: #f4f6ff;
+      user-select: none;
+    }
+
+    .stage {
+      width: 100vw;
+      height: 100dvh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 12px;
+    }
+
+    #gameCanvas {
+      display: block;
+      width: min(100%, calc((100dvh - 24px) * (980 / 600)));
+      height: auto;
+      aspect-ratio: 980 / 600;
+      border-radius: 12px;
+      border: 2px solid rgba(0, 240, 255, 0.35);
+      box-shadow:
+        0 0 35px rgba(0, 240, 255, 0.18),
+        0 20px 60px rgba(0, 0, 0, 0.75);
+      background: #080814;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main class="stage">
+    <canvas id="gameCanvas" width="980" height="600" aria-label="Beat Racer Game Canvas"></canvas>
+  </main>
+
+  <script>
+    (() => {
+      "use strict";
+
+      // =========================================================================
+      // 1. CONSTANTS & CONFIGURATION
+      // =========================================================================
+      const LOGICAL_WIDTH = 980;
+      const LOGICAL_HEIGHT = 600;
+
+      const GAME_STATES = Object.freeze({
+        MENU: "MENU",
+        PLAYING: "PLAYING",
+        PAUSED: "PAUSED",
+        LEVEL_COMPLETE: "LEVEL_COMPLETE",
+        GAME_OVER: "GAME_OVER",
+      });
+
+      const TRACK_CONFIG = Object.freeze({
+        laneCount: 4,
+        roadLeft: 210,
+        roadRight: 770,
+        horizonY: 130,
+        playerY: 495,
+      });
+      TRACK_CONFIG.roadWidth = TRACK_CONFIG.roadRight - TRACK_CONFIG.roadLeft;
+      TRACK_CONFIG.laneWidth = TRACK_CONFIG.roadWidth / TRACK_CONFIG.laneCount;
+
+      // =========================================================================
+      // 2. REUSABLE UTILITY FUNCTIONS
+      // =========================================================================
+      const Utils = {
+        clamp(value, min, max) {
+          return Math.max(min, Math.min(max, value));
+        },
+
+        lerp(start, end, t) {
+          return start + (end - start) * t;
+        },
+
+        randRange(min, max) {
+          return min + Math.random() * (max - min);
+        },
+
+        randInt(min, max) {
+          return Math.floor(Math.random() * (max - min + 1)) + min;
+        },
+
+        rectsOverlap(a, b) {
+          return (
+            a.x < b.x + b.w &&
+            a.x + a.w > b.x &&
+            a.y < b.y + b.h &&
+            a.y + a.h > b.y
+          );
+        },
+
+        getLaneCenterX(laneIndex) {
+          return (
+            TRACK_CONFIG.roadLeft +
+            TRACK_CONFIG.laneWidth * laneIndex +
+            TRACK_CONFIG.laneWidth / 2
+          );
+        },
+
+        drawRoundedRect(ctx, x, y, w, h, radius) {
+          const r = Math.min(radius, w / 2, h / 2);
+          ctx.beginPath();
+          ctx.moveTo(x + r, y);
+          ctx.arcTo(x + w, y, x + w, y + h, r);
+          ctx.arcTo(x + w, y + h, x, y + h, r);
+          ctx.arcTo(x, y + h, x, y, r);
+          ctx.arcTo(x, y, x + w, y, r);
+          ctx.closePath();
+        },
+
+        drawNeonText(ctx, text, x, y, options = {}) {
+          const {
+            font = "bold 24px 'Segoe UI', sans-serif",
+            color = "#ffffff",
+            glowColor = "#00f0ff",
+            glowBlur = 12,
+            align = "center",
+            baseline = "middle",
+          } = options;
+
+          ctx.save();
+          ctx.font = font;
+          ctx.textAlign = align;
+          ctx.textBaseline = baseline;
+          ctx.shadowColor = glowColor;
+          ctx.shadowBlur = glowBlur;
+          ctx.fillStyle = color;
+          ctx.fillText(text, x, y);
+          ctx.restore();
+        },
+      };
+
+      // =========================================================================
+      // 3. INPUT MANAGER
+      // =========================================================================
+      class InputManager {
+        constructor(canvas) {
+          this.canvas = canvas;
+          this.heldKeys = new Set();
+          this.justPressedKeys = new Set();
+          this.pointerClicked = false;
+          this.pointerPos = { x: 0, y: 0 };
+
+          this._bindEvents();
+        }
+
+        _bindEvents() {
+          window.addEventListener("keydown", (e) => {
+            const blockedKeys = [
+              "ArrowUp",
+              "ArrowDown",
+              "ArrowLeft",
+              "ArrowRight",
+              "Space",
+            ];
+            if (blockedKeys.includes(e.code)) {
+              e.preventDefault();
+            }
+
+            if (!this.heldKeys.has(e.code)) {
+              this.justPressedKeys.add(e.code);
+            }
+            this.heldKeys.add(e.code);
+          });
+
+          window.addEventListener("keyup", (e) => {
+            this.heldKeys.delete(e.code);
+          });
+
+          this.canvas.addEventListener("pointerdown", (e) => {
+            const rect = this.canvas.getBoundingClientRect();
+            const scaleX = LOGICAL_WIDTH / rect.width;
+            const scaleY = LOGICAL_HEIGHT / rect.height;
+            this.pointerPos.x = (e.clientX - rect.left) * scaleX;
+            this.pointerPos.y = (e.clientY - rect.top) * scaleY;
+            this.pointerClicked = true;
+          });
+        }
+
+        isHeld(code) {
+          return this.heldKeys.has(code);
+        }
+
+        wasPressed(code) {
+          return this.justPressedKeys.has(code);
+        }
+
+        consumeClick() {
+          const clicked = this.pointerClicked;
+          this.pointerClicked = false;
+          return clicked;
+        }
+
+        endFrame() {
+          this.justPressedKeys.clear();
+          this.pointerClicked = false;
+        }
+      }
+
+      // =========================================================================
+      // 4. AUDIO & BEAT SYNTHESIZER (WEB AUDIO API)
+      // =========================================================================
+      class BeatAudio {
+        constructor() {
+          this.ctx = null;
+          this.muted = false;
+        }
+
+        unlock() {
+          if (!this.ctx) {
+            const AudioCtx = window.AudioContext || window.webkitAudioContext;
+            if (AudioCtx) {
+              this.ctx = new AudioCtx();
+            }
+          }
+          if (this.ctx && this.ctx.state === "suspended") {
+            this.ctx.resume();
+          }
+        }
+
+        toggleMute() {
+          this.muted = !this.muted;
+          return this.muted;
+        }
+
+        playBeatKick(accent = false) {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(accent ? 150 : 120, now);
+          osc.frequency.exponentialRampToValueAtTime(42, now + 0.11);
+
+          gain.gain.setValueAtTime(accent ? 0.22 : 0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.12);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.13);
+        }
+
+        playCollect(combo = 1) {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+
+          const baseFreq = 520 + Math.min(combo, 10) * 35;
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(baseFreq, now);
+          osc.frequency.exponentialRampToValueAtTime(baseFreq * 1.45, now + 0.09);
+
+          gain.gain.setValueAtTime(0.14, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.11);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.12);
+        }
+
+        playHit() {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+
+          osc.type = "sawtooth";
+          osc.frequency.setValueAtTime(170, now);
+          osc.frequency.exponentialRampToValueAtTime(50, now + 0.2);
+
+          gain.gain.setValueAtTime(0.2, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.22);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.23);
+        }
+      }
+
+      // =========================================================================
+      // 5. LEVELS CONFIGURATION
+      // =========================================================================
+      const LEVELS = [
+        {
+          id: 1,
+          name: "Neon Highway",
+          bpm: 110,
+          scrollSpeed: 360,
+          durationSeconds: 30,
+          obstacleChance: 0.45,
+          gemChance: 0.75,
+          primaryColor: "#00f0ff",
+          secondaryColor: "#ff2a85",
+          skyTop: "#090a1f",
+          skyBottom: "#1e113a",
+        },
+        {
+          id: 2,
+          name: "Cyber Pulse",
+          bpm: 128,
+          scrollSpeed: 440,
+          durationSeconds: 36,
+          obstacleChance: 0.58,
+          gemChance: 0.8,
+          primaryColor: "#39ff14",
+          secondaryColor: "#00f0ff",
+          skyTop: "#07141a",
+          skyBottom: "#0e2b33",
+        },
+        {
+          id: 3,
+          name: "Hyperdrive",
+          bpm: 145,
+          scrollSpeed: 520,
+          durationSeconds: 42,
+          obstacleChance: 0.68,
+          gemChance: 0.85,
+          primaryColor: "#ffbe0b",
+          secondaryColor: "#ff006e",
+          skyTop: "#1a0814",
+          skyBottom: "#3a0e29",
+        },
+      ];
+
+      // =========================================================================
+      // 6. PLAYER LOGIC
+      // =========================================================================
+      class Player {
+        constructor() {
+          this.reset();
+        }
+
+        reset() {
+          this.lane = 1;
+          this.x = Utils.getLaneCenterX(this.lane);
+          this.targetX = this.x;
+          this.y = TRACK_CONFIG.playerY;
+          this.width = 46;
+          this.height = 76;
+          this.tilt = 0;
+
+          this.maxShield = 3;
+          this.shield = this.maxShield;
+          this.invulnTimer = 0;
+
+          this.boostTimer = 0;
+          this.boostCooldown = 0;
+        }
+
+        update(dt, input) {
+          if (input.wasPressed("ArrowLeft") || input.wasPressed("KeyA")) {
+            this.lane = Utils.clamp(this.lane - 1, 0, TRACK_CONFIG.laneCount - 1);
+          }
+          if (input.wasPressed("ArrowRight") || input.wasPressed("KeyD")) {
+            this.lane = Utils.clamp(this.lane + 1, 0, TRACK_CONFIG.laneCount - 1);
+          }
+
+          if (
+            (input.wasPressed("Space") || input.wasPressed("ArrowUp") || input.wasPressed("KeyW")) &&
+            this.boostCooldown <= 0
+          ) {
+            this.boostTimer = 0.35;
+            this.boostCooldown = 1.1;
+          }
+
+          this.targetX = Utils.getLaneCenterX(this.lane);
+          const prevX = this.x;
+          this.x = Utils.lerp(this.x, this.targetX, Math.min(1, dt * 16));
+          this.tilt = Utils.clamp((this.x - prevX) * 0.04, -0.25, 0.25);
+
+          if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+          if (this.boostTimer > 0) this.boostTimer = Math.max(0, this.boostTimer - dt);
+          if (this.boostCooldown > 0) this.boostCooldown = Math.max(0, this.boostCooldown - dt);
+        }
+
+        isBoosting() {
+          return this.boostTimer > 0;
+        }
+
+        getHitbox() {
+          return {
+            x: this.x - this.width * 0.38,
+            y: this.y - this.height * 0.4,
+            w: this.width * 0.76,
+            h: this.height * 0.8,
+          };
+        }
+
+        takeHit() {
+          if (this.invulnTimer > 0) return false;
+          this.shield = Math.max(0, this.shield - 1);
+          this.invulnTimer = 1.25;
+          return true;
+        }
+
+        draw(ctx, accentColor, beatPulse) {
+          if (this.invulnTimer > 0 && Math.floor(this.invulnTimer * 14) % 2 === 0) {
+            return;
+          }
+
+          ctx.save();
+          ctx.translate(this.x, this.y);
+          ctx.rotate(this.tilt);
+
+          // Thruster glow
+          const flameLen = (this.isBoosting() ? 34 : 16) + beatPulse * 8;
+          const flameGrad = ctx.createLinearGradient(0, this.height / 2 - 4, 0, this.height / 2 + flameLen);
+          flameGrad.addColorStop(0, "#ffffff");
+          flameGrad.addColorStop(0.4, accentColor);
+          flameGrad.addColorStop(1, "rgba(0, 240, 255, 0)");
+          ctx.fillStyle = flameGrad;
+          ctx.beginPath();
+          ctx.moveTo(-10, this.height / 2 - 4);
+          ctx.lineTo(10, this.height / 2 - 4);
+          ctx.lineTo(0, this.height / 2 + flameLen);
+          ctx.closePath();
+          ctx.fill();
+
+          // Car chassis
+          ctx.shadowColor = this.isBoosting() ? "#ffbe0b" : accentColor;
+          ctx.shadowBlur = this.isBoosting() ? 22 : 14;
+          ctx.fillStyle = "#12152b";
+          ctx.strokeStyle = this.isBoosting() ? "#ffbe0b" : accentColor;
+          ctx.lineWidth = 2.5;
+          Utils.drawRoundedRect(
+            ctx,
+            -this.width / 2,
+            -this.height / 2,
+            this.width,
+            this.height,
+            10
+          );
+          ctx.fill();
+          ctx.stroke();
+
+          // Windshield
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = "rgba(0, 240, 255, 0.35)";
+          Utils.drawRoundedRect(ctx, -14, -18, 28, 22, 5);
+          ctx.fill();
+
+          // Center beat stripe
+          ctx.fillStyle = accentColor;
+          ctx.fillRect(-3, -this.height / 2 + 6, 6, this.height - 12);
+
+          ctx.restore();
+        }
+      }
+
+      // =========================================================================
+      // 7. ENTITIES & PARTICLES
+      // =========================================================================
+      class TrackEntity {
+        constructor(type, lane, y) {
+          this.type = type; // "gem" | "obstacle"
+          this.lane = lane;
+          this.x = Utils.getLaneCenterX(lane);
+          this.y = y;
+          this.w = type === "gem" ? 28 : 54;
+          this.h = type === "gem" ? 28 : 30;
+          this.active = true;
+        }
+
+        update(dt, speed) {
+          this.y += speed * dt;
+          if (this.y > LOGICAL_HEIGHT + 60) {
+            this.active = false;
+          }
+        }
+
+        getHitbox() {
+          return {
+            x: this.x - this.w / 2,
+            y: this.y - this.h / 2,
+            w: this.w,
+            h: this.h,
+          };
+        }
+
+        draw(ctx, level, beatPulse) {
+          ctx.save();
+          ctx.translate(this.x, this.y);
+
+          if (this.type === "gem") {
+            const scale = 1 + beatPulse * 0.16;
+            ctx.scale(scale, scale);
+            ctx.rotate(Math.PI / 4);
+            ctx.shadowColor = level.primaryColor;
+            ctx.shadowBlur = 14;
+            ctx.fillStyle = level.primaryColor;
+            ctx.fillRect(-11, -11, 22, 22);
+            ctx.fillStyle = "#ffffff";
+            ctx.fillRect(-5, -5, 10, 10);
+          } else {
+            ctx.shadowColor = level.secondaryColor;
+            ctx.shadowBlur = 12;
+            ctx.fillStyle = "#2b0d21";
+            ctx.strokeStyle = level.secondaryColor;
+            ctx.lineWidth = 2.5;
+            Utils.drawRoundedRect(ctx, -this.w / 2, -this.h / 2, this.w, this.h, 6);
+            ctx.fill();
+            ctx.stroke();
+
+            // Hazard stripes
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = level.secondaryColor;
+            ctx.fillRect(-this.w / 2 + 6, -3, this.w - 12, 6);
+          }
+
+          ctx.restore();
+        }
+      }
+
+      class Particle {
+        constructor(x, y, color) {
+          this.x = x;
+          this.y = y;
+          this.vx = Utils.randRange(-140, 140);
+          this.vy = Utils.randRange(-180, 60);
+          this.life = Utils.randRange(0.25, 0.55);
+          this.maxLife = this.life;
+          this.size = Utils.randRange(2.5, 5.5);
+          this.color = color;
+        }
+
+        update(dt) {
+          this.x += this.vx * dt;
+          this.y += this.vy * dt;
+          this.life -= dt;
+        }
+
+        draw(ctx) {
+          if (this.life <= 0) return;
+          ctx.save();
+          ctx.globalAlpha = Utils.clamp(this.life / this.maxLife, 0, 1);
+          ctx.fillStyle = this.color;
+          ctx.fillRect(this.x - this.size / 2, this.y - this.size / 2, this.size, this.size);
+          ctx.restore();
+        }
+      }
+
+      // =========================================================================
+      // 8. GAME STATE MACHINE & MAIN LOOP
+      // =========================================================================
+      class BeatRacerGame {
+        constructor(canvas) {
+          this.canvas = canvas;
+          this.ctx = canvas.getContext("2d");
+          this.input = new InputManager(canvas);
+          this.audio = new BeatAudio();
+          this.player = new Player();
+
+          this.state = GAME_STATES.MENU;
+          this.levelIndex = 0;
+          this.score = 0;
+          this.bestScore = 0;
+          this.combo = 1;
+
+          this.elapsedInLevel = 0;
+          this.roadScroll = 0;
+          this.beatTimer = 0;
+          this.beatCount = 0;
+          this.beatPulse = 0;
+
+          this.entities = [];
+          this.particles = [];
+          this.lastTime = performance.now();
+        }
+
+        get currentLevel() {
+          return LEVELS[this.levelIndex];
+        }
+
+        startNewGame() {
+          this.audio.unlock();
+          this.levelIndex = 0;
+          this.score = 0;
+          this.combo = 1;
+          this.startLevel(0);
+        }
+
+        startLevel(index) {
+          this.levelIndex = index;
+          this.player.reset();
+          this.entities = [];
+          this.particles = [];
+          this.elapsedInLevel = 0;
+          this.beatTimer = 0;
+          this.beatCount = 0;
+          this.beatPulse = 1;
+          this.state = GAME_STATES.PLAYING;
+        }
+
+        spawnParticles(x, y, color, count = 12) {
+          for (let i = 0; i < count; i++) {
+            this.particles.push(new Particle(x, y, color));
+          }
+        }
+
+        onBeat() {
+          const level = this.currentLevel;
+          this.beatCount += 1;
+          this.beatPulse = 1;
+          this.audio.playBeatKick(this.beatCount % 4 === 1);
+
+          // Spawn obstacles / gems aligned to the beat
+          const lanes = [0, 1, 2, 3];
+          const obstacleLane = Math.random() < level.obstacleChance
+            ? Utils.randInt(0, TRACK_CONFIG.laneCount - 1)
+            : -1;
+
+          if (obstacleLane !== -1) {
+            this.entities.push(new TrackEntity("obstacle", obstacleLane, TRACK_CONFIG.horizonY - 20));
+          }
+
+          if (Math.random() < level.gemChance) {
+            const freeLanes = lanes.filter((l) => l !== obstacleLane);
+            const gemLane = freeLanes[Utils.randInt(0, freeLanes.length - 1)];
+            this.entities.push(new TrackEntity("gem", gemLane, TRACK_CONFIG.horizonY - 20));
+          }
+        }
+
+        update(dt) {
+          if (this.input.wasPressed("KeyM")) {
+            this.audio.toggleMute();
+          }
+
+          const clicked = this.input.consumeClick();
+          const confirmPressed =
+            this.input.wasPressed("Enter") ||
+            this.input.wasPressed("Space") ||
+            clicked;
+
+          if (this.state === GAME_STATES.MENU) {
+            this.beatPulse = Math.max(0, this.beatPulse - dt * 2.5);
+            this.roadScroll = (this.roadScroll + 160 * dt) % 60;
+            if (confirmPressed) {
+              this.startNewGame();
+            }
+            return;
+          }
+
+          if (this.state === GAME_STATES.PAUSED) {
+            if (
+              this.input.wasPressed("KeyP") ||
+              this.input.wasPressed("Escape") ||
+              confirmPressed
+            ) {
+              this.state = GAME_STATES.PLAYING;
+            }
+            return;
+          }
+
+          if (this.state === GAME_STATES.LEVEL_COMPLETE) {
+            if (confirmPressed) {
+              if (this.levelIndex + 1 < LEVELS.length) {
+                this.startLevel(this.levelIndex + 1);
+              } else {
+                this.state = GAME_STATES.MENU;
+              }
+            }
+            return;
+          }
+
+          if (this.state === GAME_STATES.GAME_OVER) {
+            if (confirmPressed) {
+              this.startNewGame();
+            }
+            return;
+          }
+
+          // PLAYING STATE
+          if (this.input.wasPressed("KeyP") || this.input.wasPressed("Escape")) {
+            this.state = GAME_STATES.PAUSED;
+            return;
+          }
+
+          const level = this.currentLevel;
+          const speedMultiplier = this.player.isBoosting() ? 1.45 : 1;
+          const activeSpeed = level.scrollSpeed * speedMultiplier;
+
+          this.elapsedInLevel += dt;
+          this.roadScroll = (this.roadScroll + activeSpeed * dt) % 60;
+          this.beatPulse = Math.max(0, this.beatPulse - dt * 4);
+
+          const beatInterval = 60 / level.bpm;
+          this.beatTimer += dt;
+          while (this.beatTimer >= beatInterval) {
+            this.beatTimer -= beatInterval;
+            this.onBeat();
+          }
+
+          this.player.update(dt, this.input);
+
+          const playerBox = this.player.getHitbox();
+          for (const entity of this.entities) {
+            entity.update(dt, activeSpeed);
+            if (!entity.active) continue;
+
+            if (Utils.rectsOverlap(playerBox, entity.getHitbox())) {
+              entity.active = false;
+              if (entity.type === "gem") {
+                this.score += 100 * this.combo;
+                this.combo = Math.min(10, this.combo + 1);
+                this.bestScore = Math.max(this.bestScore, this.score);
+                this.audio.playCollect(this.combo);
+                this.spawnParticles(entity.x, entity.y, level.primaryColor, 12);
+              } else if (this.player.takeHit()) {
+                this.combo = 1;
+                this.audio.playHit();
+                this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 18);
+                if (this.player.shield <= 0) {
+                  this.state = GAME_STATES.GAME_OVER;
+                  return;
+                }
+              }
+            }
+          }
+
+          this.entities = this.entities.filter((e) => e.active);
+
+          for (const p of this.particles) {
+            p.update(dt);
+          }
+          this.particles = this.particles.filter((p) => p.life > 0);
+
+          if (this.elapsedInLevel >= level.durationSeconds) {
+            this.state = GAME_STATES.LEVEL_COMPLETE;
+          }
+        }
+
+        drawBackgroundAndTrack(ctx, level) {
+          // Sky gradient
+          const skyGrad = ctx.createLinearGradient(0, 0, 0, TRACK_CONFIG.horizonY);
+          skyGrad.addColorStop(0, level.skyTop);
+          skyGrad.addColorStop(1, level.skyBottom);
+          ctx.fillStyle = skyGrad;
+          ctx.fillRect(0, 0, LOGICAL_WIDTH, TRACK_CONFIG.horizonY);
+
+          // Beat-reactive synthwave sun
+          const sunRadius = 46 + this.beatPulse * 6;
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(LOGICAL_WIDTH / 2, TRACK_CONFIG.horizonY - 12, sunRadius, Math.PI, 0);
+          ctx.fillStyle = level.secondaryColor;
+          ctx.shadowColor = level.secondaryColor;
+          ctx.shadowBlur = 24;
+          ctx.fill();
+          ctx.restore();
+
+          // Ground
+          ctx.fillStyle = "#080814";
+          ctx.fillRect(0, TRACK_CONFIG.horizonY, LOGICAL_WIDTH, LOGICAL_HEIGHT - TRACK_CONFIG.horizonY);
+
+          // Track surface
+          ctx.fillStyle = "#101226";
+          ctx.fillRect(
+            TRACK_CONFIG.roadLeft,
+            TRACK_CONFIG.horizonY,
+            TRACK_CONFIG.roadWidth,
+            LOGICAL_HEIGHT - TRACK_CONFIG.horizonY
+          );
+
+          // Track neon borders
+          ctx.save();
+          ctx.strokeStyle = level.primaryColor;
+          ctx.shadowColor = level.primaryColor;
+          ctx.shadowBlur = 12 + this.beatPulse * 8;
+          ctx.lineWidth = 4;
+
+          ctx.beginPath();
+          ctx.moveTo(TRACK_CONFIG.roadLeft, TRACK_CONFIG.horizonY);
+          ctx.lineTo(TRACK_CONFIG.roadLeft, LOGICAL_HEIGHT);
+          ctx.moveTo(TRACK_CONFIG.roadRight, TRACK_CONFIG.horizonY);
+          ctx.lineTo(TRACK_CONFIG.roadRight, LOGICAL_HEIGHT);
+          ctx.stroke();
+          ctx.restore();
+
+          // Horizon line
+          ctx.strokeStyle = level.secondaryColor;
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(0, TRACK_CONFIG.horizonY);
+          ctx.lineTo(LOGICAL_WIDTH, TRACK_CONFIG.horizonY);
+          ctx.stroke();
+
+          // Scrolling lane dividers
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
+          ctx.lineWidth = 2;
+          for (let lane = 1; lane < TRACK_CONFIG.laneCount; lane++) {
+            const x = TRACK_CONFIG.roadLeft + lane * TRACK_CONFIG.laneWidth;
+            for (let y = TRACK_CONFIG.horizonY + this.roadScroll - 60; y < LOGICAL_HEIGHT; y += 60) {
+              if (y + 30 < TRACK_CONFIG.horizonY) continue;
+              ctx.beginPath();
+              ctx.moveTo(x, Math.max(TRACK_CONFIG.horizonY, y));
+              ctx.lineTo(x, Math.min(LOGICAL_HEIGHT, y + 30));
+              ctx.stroke();
+            }
+          }
+        }
+
+        drawHUD(ctx, level) {
+          // Top-left score & combo
+          Utils.drawNeonText(ctx, `SCORE ${this.score}`, 28, 34, {
+            font: "bold 22px 'Segoe UI', sans-serif",
+            align: "left",
+            glowColor: level.primaryColor,
+          });
+          Utils.drawNeonText(ctx, `COMBO x${this.combo}`, 28, 64, {
+            font: "bold 16px 'Segoe UI', sans-serif",
+            color: "#ffbe0b",
+            glowColor: "#ffbe0b",
+            align: "left",
+          });
+
+          // Top-center level & progress bar
+          Utils.drawNeonText(
+            ctx,
+            `LVL ${level.id}: ${level.name.toUpperCase()} (${level.bpm} BPM)`,
+            LOGICAL_WIDTH / 2,
+            26,
+            {
+              font: "bold 16px 'Segoe UI', sans-serif",
+              glowColor: level.primaryColor,
+            }
+          );
+
+          const progress = Utils.clamp(this.elapsedInLevel / level.durationSeconds, 0, 1);
+          const barW = 260;
+          const barH = 8;
+          const barX = LOGICAL_WIDTH / 2 - barW / 2;
+          const barY = 44;
+          ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+          Utils.drawRoundedRect(ctx, barX, barY, barW, barH, 4);
+          ctx.fill();
+          ctx.fillStyle = level.primaryColor;
+          Utils.drawRoundedRect(ctx, barX, barY, barW * progress, barH, 4);
+          ctx.fill();
+
+          // Top-right shield & mute status
+          Utils.drawNeonText(ctx, "SHIELD", LOGICAL_WIDTH - 28, 28, {
+            font: "bold 14px 'Segoe UI', sans-serif",
+            align: "right",
+            glowColor: level.secondaryColor,
+          });
+
+          for (let i = 0; i < this.player.maxShield; i++) {
+            const pipX = LOGICAL_WIDTH - 28 - i * 28 - 20;
+            const pipY = 44;
+            ctx.fillStyle = i < this.player.shield ? level.secondaryColor : "rgba(255,255,255,0.15)";
+            Utils.drawRoundedRect(ctx, pipX, pipY, 20, 10, 3);
+            ctx.fill();
+          }
+
+          ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+          ctx.font = "12px 'Segoe UI', sans-serif";
+          ctx.textAlign = "right";
+          ctx.fillText(
+            this.audio.muted ? "[M] Sound: OFF" : "[M] Sound: ON",
+            LOGICAL_WIDTH - 28,
+            74
+          );
+        }
+
+        drawOverlay(ctx, title, subtitle, promptText, accentColor) {
+          ctx.save();
+          ctx.fillStyle = "rgba(6, 6, 16, 0.78)";
+          ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+          Utils.drawNeonText(ctx, title, LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 - 58, {
+            font: "bold 54px 'Segoe UI', sans-serif",
+            glowColor: accentColor,
+            glowBlur: 22,
+          });
+
+          Utils.drawNeonText(ctx, subtitle, LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 + 4, {
+            font: "20px 'Segoe UI', sans-serif",
+            color: "#d4dcff",
+            glowColor: accentColor,
+            glowBlur: 6,
+          });
+
+          Utils.drawNeonText(ctx, promptText, LOGICAL_WIDTH / 2, LOGICAL_HEIGHT / 2 + 64, {
+            font: "bold 18px 'Segoe UI', sans-serif",
+            color: "#ffbe0b",
+            glowColor: "#ffbe0b",
+            glowBlur: 10,
+          });
+          ctx.restore();
+        }
+
+        render() {
+          const ctx = this.ctx;
+          const level = this.currentLevel;
+
+          ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+          this.drawBackgroundAndTrack(ctx, level);
+
+          for (const entity of this.entities) {
+            entity.draw(ctx, level, this.beatPulse);
+          }
+
+          this.player.draw(ctx, level.primaryColor, this.beatPulse);
+
+          for (const p of this.particles) {
+            p.draw(ctx);
+          }
+
+          if (this.state !== GAME_STATES.MENU) {
+            this.drawHUD(ctx, level);
+          }
+
+          if (this.state === GAME_STATES.MENU) {
+            this.drawOverlay(
+              ctx,
+              "BEAT RACER",
+              "A / D or Left / Right to Steer  •  Space to Boost  •  P to Pause",
+              "Press ENTER, SPACE, or Click to Start",
+              level.primaryColor
+            );
+          } else if (this.state === GAME_STATES.PAUSED) {
+            this.drawOverlay(
+              ctx,
+              "PAUSED",
+              `Current Score: ${this.score}`,
+              "Press P, ESC, or Click to Resume",
+              level.primaryColor
+            );
+          } else if (this.state === GAME_STATES.LEVEL_COMPLETE) {
+            const isFinal = this.levelIndex + 1 >= LEVELS.length;
+            this.drawOverlay(
+              ctx,
+              isFinal ? "ALL LEVELS CLEAR!" : `LEVEL ${level.id} COMPLETE`,
+              `Score: ${this.score}  •  Best: ${this.bestScore}`,
+              isFinal
+                ? "Press ENTER or Click for Menu"
+                : "Press ENTER, SPACE, or Click for Next Level",
+              "#39ff14"
+            );
+          } else if (this.state === GAME_STATES.GAME_OVER) {
+            this.drawOverlay(
+              ctx,
+              "GAME OVER",
+              `Final Score: ${this.score}  •  Best: ${this.bestScore}`,
+              "Press ENTER, SPACE, or Click to Retry",
+              level.secondaryColor
+            );
+          }
+        }
+
+        loop = (now) => {
+          const dt = Math.min(0.05, (now - this.lastTime) / 1000);
+          this.lastTime = now;
+
+          this.update(dt);
+          this.render();
+          this.input.endFrame();
+
+          requestAnimationFrame(this.loop);
+        };
+
+        start() {
+          requestAnimationFrame(this.loop);
+        }
+      }
+
+      // =========================================================================
+      // 9. BOOTSTRAP
+      // =========================================================================
+      const canvas = document.getElementById("gameCanvas");
+      const game = new BeatRacerGame(canvas);
+      game.start();
+    })();
+  </script>
+</body>
+</html>
