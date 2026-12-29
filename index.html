@@ -157,6 +157,7 @@
           this.canvas = canvas;
           this.heldKeys = new Set();
           this.justPressedKeys = new Set();
+          this.justReleasedKeys = new Set();
           this.pointerClicked = false;
           this.pointerPos = { x: 0, y: 0 };
 
@@ -184,6 +185,7 @@
 
           window.addEventListener("keyup", (e) => {
             this.heldKeys.delete(e.code);
+            this.justReleasedKeys.add(e.code);
           });
 
           this.canvas.addEventListener("pointerdown", (e) => {
@@ -204,6 +206,10 @@
           return this.justPressedKeys.has(code);
         }
 
+        wasReleased(code) {
+          return this.justReleasedKeys.has(code);
+        }
+
         consumeClick() {
           const clicked = this.pointerClicked;
           this.pointerClicked = false;
@@ -212,6 +218,7 @@
 
         endFrame() {
           this.justPressedKeys.clear();
+          this.justReleasedKeys.clear();
           this.pointerClicked = false;
         }
       }
@@ -461,6 +468,9 @@
           this.tilt = 0;
           this.steerAngle = 0;
           this.isDrifting = false;
+          this.rhythmDriftActive = false;
+          this.driftDir = 0;
+          this.driftBeats = 0;
           this.isBraking = false;
           this.driftTrails = [];
 
@@ -535,14 +545,22 @@
             this.baseY + 24
           );
 
-          // 3. Drifting & steering visual angles
-          const speedRatio = this.vx / this.maxSteerSpeed;
-          this.isDrifting = Math.abs(this.vx) > 155 || (steerDir !== 0 && Math.abs(this.vx) > 95);
-          const targetTilt = speedRatio * (this.isDrifting ? 0.34 : 0.2);
-          this.tilt = Utils.lerp(this.tilt, targetTilt, Math.min(1, dt * 12));
-          this.steerAngle = Utils.lerp(this.steerAngle, steerDir * 0.32, Math.min(1, dt * 14));
+          // 3. Rhythm Drifting & steering visual angles
+          if (this.rhythmDriftActive && steerDir !== 0) {
+            this.driftDir = steerDir;
+          }
 
-          // 4. Update drift tire trails
+          this.isDrifting = this.rhythmDriftActive;
+          const speedRatio = this.vx / this.maxSteerSpeed;
+          const driftTilt = this.isDrifting ? this.driftDir * 0.42 : 0;
+          const targetTilt = this.isDrifting ? driftTilt + speedRatio * 0.08 : speedRatio * 0.18;
+          this.tilt = Utils.lerp(this.tilt, targetTilt, Math.min(1, dt * 13));
+
+          // Counter-steer front wheels into the slide during a rhythm drift
+          const targetWheelAngle = this.isDrifting ? -this.driftDir * 0.38 : steerDir * 0.32;
+          this.steerAngle = Utils.lerp(this.steerAngle, targetWheelAngle, Math.min(1, dt * 14));
+
+          // 4. Update drift skid marks
           for (const t of this.driftTrails) {
             t.y += scrollSpeed * dt;
             t.life -= dt;
@@ -560,8 +578,8 @@
               this.driftTrails.push({
                 x: this.x + localX * cos - rearY * sin,
                 y: this.y + localX * sin + rearY * cos,
-                life: 0.28,
-                maxLife: 0.28,
+                life: 0.42,
+                maxLife: 0.42,
               });
             }
           }
@@ -570,6 +588,24 @@
           if (this.boostTimer > 0) this.boostTimer = Math.max(0, this.boostTimer - dt);
           if (this.boostCooldown > 0) this.boostCooldown = Math.max(0, this.boostCooldown - dt);
           if (this.stumbleTimer > 0) this.stumbleTimer = Math.max(0, this.stumbleTimer - dt);
+        }
+
+        startRhythmDrift(steerDir) {
+          this.rhythmDriftActive = true;
+          this.driftBeats = 0;
+          if (steerDir !== 0) {
+            this.driftDir = steerDir;
+          } else {
+            this.driftDir = this.x > LOGICAL_WIDTH / 2 ? -1 : 1;
+          }
+        }
+
+        stopRhythmDrift() {
+          const completedBeats = this.driftBeats;
+          this.rhythmDriftActive = false;
+          this.driftDir = 0;
+          this.driftBeats = 0;
+          return completedBeats;
         }
 
         triggerBeatBoost() {
@@ -604,12 +640,16 @@
         }
 
         draw(ctx, accentColor, beatPulse) {
-          // Draw drift tire marks behind the car
+          // Draw drift skid marks behind the car (rubber core + neon glow)
           for (const t of this.driftTrails) {
+            const alpha = t.life / t.maxLife;
             ctx.save();
-            ctx.globalAlpha = (t.life / t.maxLife) * 0.55;
+            ctx.globalAlpha = alpha * 0.7;
+            ctx.fillStyle = "#190a1f";
+            ctx.fillRect(t.x - 4, t.y - 5, 8, 10);
+            ctx.globalAlpha = alpha * 0.55;
             ctx.fillStyle = "#ff2a85";
-            ctx.fillRect(t.x - 3, t.y - 4, 6, 8);
+            ctx.fillRect(t.x - 2, t.y - 4, 4, 8);
             ctx.restore();
           }
 
@@ -620,6 +660,19 @@
           ctx.save();
           ctx.translate(this.x, this.y);
           ctx.rotate(this.tilt);
+
+          // Drift aura arc around rear tires during active rhythm drift
+          if (this.isDrifting) {
+            ctx.save();
+            ctx.strokeStyle = "#ff2a85";
+            ctx.shadowColor = "#ff2a85";
+            ctx.shadowBlur = 14 + beatPulse * 8;
+            ctx.lineWidth = 3;
+            ctx.beginPath();
+            ctx.arc(0, this.height * 0.25, 34 + beatPulse * 4, 0.2, Math.PI - 0.2);
+            ctx.stroke();
+            ctx.restore();
+          }
 
           // Forward headlight beams (clear visual direction)
           const beamGrad = ctx.createLinearGradient(0, -this.height / 2, 0, -this.height / 2 - 95);
@@ -920,6 +973,16 @@
           const level = this.currentLevel;
           this.audio.playBeatKick(beatNum % 4 === 1);
 
+          // Maintain active rhythm drift across beats
+          if (this.player.rhythmDriftActive) {
+            this.player.driftBeats += 1;
+            const driftBonus = 50 * this.combo;
+            this.score += driftBonus;
+            this.bestScore = Math.max(this.bestScore, this.score);
+            this.spawnParticles(this.player.x - 16, this.player.y + 28, "#ff2a85", 6);
+            this.spawnParticles(this.player.x + 16, this.player.y + 28, "#00f0ff", 6);
+          }
+
           // Spawn rhythmic patterns aligned to the beat (leave final stretch clear for finish line)
           const finishLineY = TRACK_CONFIG.playerY - (this.totalDistance - this.distanceTraveled);
           if (finishLineY > TRACK_CONFIG.horizonY - 90) {
@@ -1039,6 +1102,54 @@
               this.audio.playMiss();
               this.spawnParticles(this.player.x, this.player.y, "#ff2a85", 10);
               this.showFeedback("OFF BEAT! SLOWED", "#ff2a85");
+            }
+          }
+
+          // Beat-synchronized drifting (Shift / E): initiate and release on-beat
+          const driftPressed =
+            this.input.wasPressed("ShiftLeft") ||
+            this.input.wasPressed("ShiftRight") ||
+            this.input.wasPressed("KeyE");
+          const driftHeld =
+            this.input.isHeld("ShiftLeft") ||
+            this.input.isHeld("ShiftRight") ||
+            this.input.isHeld("KeyE");
+          const driftReleased =
+            this.input.wasReleased("ShiftLeft") ||
+            this.input.wasReleased("ShiftRight") ||
+            this.input.wasReleased("KeyE");
+
+          if (driftPressed && !this.player.rhythmDriftActive) {
+            const result = this.beatSystem.evaluateAction();
+            if (result.onBeat) {
+              let steerDir = 0;
+              if (this.input.isHeld("ArrowLeft") || this.input.isHeld("KeyA")) steerDir -= 1;
+              if (this.input.isHeld("ArrowRight") || this.input.isHeld("KeyD")) steerDir += 1;
+              this.player.startRhythmDrift(steerDir);
+              this.score += 100 * this.combo;
+              this.bestScore = Math.max(this.bestScore, this.score);
+              this.audio.playCollect(this.combo);
+              this.spawnParticles(this.player.x, this.player.y + 24, "#ff2a85", 14);
+              this.showFeedback(`${result.quality} DRIFT!`, "#00f0ff");
+            } else if (result.quality === "OFF BEAT") {
+              this.combo = Math.max(1, Math.floor(this.combo / 2));
+              this.audio.playMiss();
+              this.showFeedback("DRIFT OFF BEAT!", "#ff2a85");
+            }
+          } else if (this.player.rhythmDriftActive && (driftReleased || !driftHeld)) {
+            const maintainedBeats = this.player.stopRhythmDrift();
+            if (maintainedBeats >= 1) {
+              const exitResult = this.beatSystem.evaluateAction();
+              if (exitResult.onBeat) {
+                this.player.triggerBeatBoost();
+                this.combo = Math.min(10, this.combo + 1);
+                const exitBonus = 150 * this.combo;
+                this.score += exitBonus;
+                this.bestScore = Math.max(this.bestScore, this.score);
+                this.audio.playCollect(this.combo);
+                this.spawnParticles(this.player.x, this.player.y, "#39ff14", 16);
+                this.showFeedback(`DRIFT BOOST! +${exitBonus}`, "#39ff14");
+              }
             }
           }
 
@@ -1353,6 +1464,21 @@
             align: "left",
           });
 
+          if (this.player.rhythmDriftActive) {
+            Utils.drawNeonText(
+              ctx,
+              `DRIFTING (${this.player.driftBeats} BEATS)`,
+              28,
+              112,
+              {
+                font: "bold 14px 'Segoe UI', sans-serif",
+                color: "#ff2a85",
+                glowColor: "#ff2a85",
+                align: "left",
+              }
+            );
+          }
+
           // Top-center level & progress bar
           Utils.drawNeonText(
             ctx,
@@ -1538,7 +1664,7 @@
             this.drawOverlay(
               ctx,
               "BEAT RACER",
-              "A / D: Steer  •  W / Up / Space ON BEAT: Accelerate  •  S / Down: Brake",
+              "A/D: Steer  •  W/Space ON BEAT: Accel  •  Shift/E ON BEAT: Drift",
               "Press ENTER, SPACE, or Click to Start",
               level.primaryColor
             );
