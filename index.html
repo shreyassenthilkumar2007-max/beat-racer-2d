@@ -328,8 +328,13 @@
       }
 
       // =========================================================================
-      // 4B. RHYTHM BEAT SYSTEM
+      // 4B. RHYTHM BEAT SYSTEM & TIMING DETECTION
       // =========================================================================
+      const TIMING_WINDOWS = Object.freeze({
+        PERFECT: 0.095, // <= 95 ms from beat
+        GOOD: 0.185,    // <= 185 ms from beat
+      });
+
       class BeatSystem {
         constructor(bpm = 110) {
           this.reset(bpm);
@@ -343,6 +348,9 @@
           this.beatCount = 0;
           this.beatPulse = 0;
           this.lastActionBeat = -1;
+
+          this.timingStats = { PERFECT: 0, GOOD: 0, MISSED: 0 };
+          this.lastJudgment = null;
         }
 
         get measureBeat() {
@@ -351,11 +359,15 @@
 
         isInBeatWindow() {
           const distToBeat = Math.min(this.beatPhase, 1 - this.beatPhase) * this.beatInterval;
-          return distToBeat <= 0.18;
+          return distToBeat <= TIMING_WINDOWS.GOOD;
         }
 
         update(dt, onBeatCallback) {
           this.beatPulse = Math.max(0, this.beatPulse - dt * 4.2);
+          if (this.lastJudgment && this.lastJudgment.timer > 0) {
+            this.lastJudgment.timer = Math.max(0, this.lastJudgment.timer - dt);
+          }
+
           this.timer += dt;
 
           while (this.timer >= this.beatInterval) {
@@ -371,25 +383,44 @@
         }
 
         evaluateAction() {
-          // Nearest beat index (current or upcoming)
-          const nearestBeat = this.beatPhase <= 0.5 ? this.beatCount : this.beatCount + 1;
-          const distSeconds = Math.min(this.beatPhase, 1 - this.beatPhase) * this.beatInterval;
+          const isLate = this.beatPhase <= 0.5;
+          const nearestBeat = isLate ? this.beatCount : this.beatCount + 1;
+          const signedSeconds = isLate
+            ? this.beatPhase * this.beatInterval
+            : -(1 - this.beatPhase) * this.beatInterval;
+          const distSeconds = Math.abs(signedSeconds);
+          const offsetMs = Math.round(signedSeconds * 1000);
 
           // Prevent multiple synced actions on the exact same beat
           if (nearestBeat === this.lastActionBeat) {
-            return { onBeat: false, quality: "COOLDOWN" };
+            return { onBeat: false, quality: "COOLDOWN", offsetMs, bonus: 0 };
           }
 
-          if (distSeconds <= 0.105) {
+          let quality = "MISSED";
+          let onBeat = false;
+          let bonus = 0;
+
+          if (distSeconds <= TIMING_WINDOWS.PERFECT) {
+            quality = "PERFECT";
+            onBeat = true;
+            bonus = 150;
             this.lastActionBeat = nearestBeat;
-            return { onBeat: true, quality: "PERFECT", bonus: 150 };
-          }
-          if (distSeconds <= 0.185) {
+          } else if (distSeconds <= TIMING_WINDOWS.GOOD) {
+            quality = "GOOD";
+            onBeat = true;
+            bonus = 75;
             this.lastActionBeat = nearestBeat;
-            return { onBeat: true, quality: "GOOD", bonus: 75 };
           }
 
-          return { onBeat: false, quality: "OFF BEAT", bonus: 0 };
+          this.timingStats[quality] += 1;
+          this.lastJudgment = {
+            grade: quality,
+            offsetMs,
+            timer: 1.1,
+            maxTimer: 1.1,
+          };
+
+          return { onBeat, quality, offsetMs, bonus };
         }
       }
 
@@ -1096,12 +1127,12 @@
                 `${result.quality} ACCEL! +${result.bonus * this.combo}`,
                 result.quality === "PERFECT" ? "#39ff14" : "#ffbe0b"
               );
-            } else if (result.quality === "OFF BEAT") {
+            } else if (result.quality === "MISSED") {
               this.player.triggerOffBeatPenalty();
               this.combo = Math.max(1, Math.floor(this.combo / 2));
               this.audio.playMiss();
               this.spawnParticles(this.player.x, this.player.y, "#ff2a85", 10);
-              this.showFeedback("OFF BEAT! SLOWED", "#ff2a85");
+              this.showFeedback("MISSED! SLOWED", "#ff2a85");
             }
           }
 
@@ -1131,10 +1162,10 @@
               this.audio.playCollect(this.combo);
               this.spawnParticles(this.player.x, this.player.y + 24, "#ff2a85", 14);
               this.showFeedback(`${result.quality} DRIFT!`, "#00f0ff");
-            } else if (result.quality === "OFF BEAT") {
+            } else if (result.quality === "MISSED") {
               this.combo = Math.max(1, Math.floor(this.combo / 2));
               this.audio.playMiss();
-              this.showFeedback("DRIFT OFF BEAT!", "#ff2a85");
+              this.showFeedback("MISSED DRIFT!", "#ff2a85");
             }
           } else if (this.player.rhythmDriftActive && (driftReleased || !driftHeld)) {
             const maintainedBeats = this.player.stopRhythmDrift();
@@ -1550,18 +1581,26 @@
             ctx.restore();
           }
 
-          // Bottom-center Converging Beat Sync Bar (for Space Beat-Boost timing)
+          // Bottom-center Converging Beat Sync Bar (with Perfect & Good timing zones)
           const syncY = LOGICAL_HEIGHT - 22;
           const syncHalfW = 140;
           const inWindow = this.beatSystem.isInBeatWindow();
           const phase = this.beatSystem.beatPhase; // 0..1
           const markerOffset = (1 - phase) * syncHalfW;
+          const goodZoneHalfW = (TIMING_WINDOWS.GOOD / this.beatSystem.beatInterval) * syncHalfW;
+          const perfectZoneHalfW = (TIMING_WINDOWS.PERFECT / this.beatSystem.beatInterval) * syncHalfW;
 
           ctx.save();
           // Bar track
-          ctx.fillStyle = "rgba(8, 10, 24, 0.8)";
+          ctx.fillStyle = "rgba(8, 10, 24, 0.85)";
           Utils.drawRoundedRect(ctx, LOGICAL_WIDTH / 2 - syncHalfW - 12, syncY - 11, (syncHalfW + 12) * 2, 22, 11);
           ctx.fill();
+
+          // Visible GOOD & PERFECT target zones
+          ctx.fillStyle = "rgba(255, 190, 11, 0.22)";
+          ctx.fillRect(LOGICAL_WIDTH / 2 - goodZoneHalfW, syncY - 8, goodZoneHalfW * 2, 16);
+          ctx.fillStyle = "rgba(57, 255, 20, 0.32)";
+          ctx.fillRect(LOGICAL_WIDTH / 2 - perfectZoneHalfW, syncY - 8, perfectZoneHalfW * 2, 16);
 
           // Left & right converging beat markers
           ctx.fillStyle = inWindow ? "#39ff14" : level.primaryColor;
@@ -1580,7 +1619,44 @@
           ctx.strokeRect(-7, -7, 14, 14);
           ctx.restore();
 
-          // Floating Beat Feedback text ("PERFECT!", "GOOD!", "OFF BEAT!")
+          // HUD Timing Judgment Badge & Accuracy Tally
+          const judgment = this.beatSystem.lastJudgment;
+          if (judgment && judgment.timer > 0) {
+            const jColor =
+              judgment.grade === "PERFECT"
+                ? "#39ff14"
+                : judgment.grade === "GOOD"
+                  ? "#ffbe0b"
+                  : "#ff2a85";
+            const sign = judgment.offsetMs >= 0 ? "+" : "";
+            ctx.save();
+            ctx.globalAlpha = Utils.clamp(judgment.timer / 0.35, 0, 1);
+            Utils.drawNeonText(
+              ctx,
+              `${judgment.grade} (${sign}${judgment.offsetMs}ms)`,
+              LOGICAL_WIDTH / 2,
+              syncY - 24,
+              {
+                font: "bold 14px 'Segoe UI', sans-serif",
+                color: jColor,
+                glowColor: jColor,
+                glowBlur: 10,
+              }
+            );
+            ctx.restore();
+          }
+
+          const stats = this.beatSystem.timingStats;
+          ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
+          ctx.font = "11px 'Segoe UI', sans-serif";
+          ctx.textAlign = "right";
+          ctx.fillText(
+            `P:${stats.PERFECT}  G:${stats.GOOD}  M:${stats.MISSED}`,
+            LOGICAL_WIDTH - 28,
+            92
+          );
+
+          // Floating Beat Feedback text near player ("PERFECT!", "GOOD!", "MISSED!")
           if (this.feedbackTimer > 0) {
             ctx.save();
             ctx.globalAlpha = Utils.clamp(this.feedbackTimer / 0.75, 0, 1);
