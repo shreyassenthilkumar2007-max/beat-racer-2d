@@ -1172,10 +1172,29 @@
             this.input.wasPressed("Space") ||
             clicked;
 
+          // Global quick restart (R) during active/end states
+          if (this.state !== GAME_STATES.MENU && this.input.wasPressed("KeyR")) {
+            this.startNewGame();
+            return;
+          }
+
           if (this.state === GAME_STATES.MENU) {
             this.beatSystem.update(dt);
             this.roadScroll = (this.roadScroll + 160 * dt) % 60;
-            if (confirmPressed) {
+            const btnBounds = {
+              x: LOGICAL_WIDTH / 2 - 125,
+              y: 486,
+              w: 250,
+              h: 52,
+            };
+            const clickedStartBtn =
+              clicked &&
+              this.input.pointerPos.x >= btnBounds.x &&
+              this.input.pointerPos.x <= btnBounds.x + btnBounds.w &&
+              this.input.pointerPos.y >= btnBounds.y &&
+              this.input.pointerPos.y <= btnBounds.y + btnBounds.h;
+
+            if (this.input.wasPressed("Enter") || this.input.wasPressed("Space") || clickedStartBtn) {
               this.startNewGame();
             }
             return;
@@ -1882,6 +1901,132 @@
           }
         }
 
+        drawStartScreen(ctx, level) {
+          ctx.save();
+          ctx.fillStyle = "rgba(6, 7, 18, 0.84)";
+          ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+          // Main title card
+          const cardX = 130;
+          const cardY = 44;
+          const cardW = LOGICAL_WIDTH - 260;
+          const cardH = 516;
+          ctx.fillStyle = "rgba(12, 15, 34, 0.9)";
+          ctx.strokeStyle = level.primaryColor;
+          ctx.lineWidth = 2;
+          Utils.drawRoundedRect(ctx, cardX, cardY, cardW, cardH, 16);
+          ctx.fill();
+          ctx.stroke();
+
+          // Title & Best Racer banner
+          Utils.drawNeonText(ctx, "BEAT RACER", LOGICAL_WIDTH / 2, 102, {
+            font: "bold 56px 'Segoe UI', sans-serif",
+            color: "#ffffff",
+            glowColor: level.primaryColor,
+            glowBlur: 24,
+          });
+
+          const bestText =
+            this.bestScore > 0
+              ? `BEST RACER: YOU  •  TOP SCORE: ${this.bestScore}  •  MAX COMBO: x${this.maxCombo}`
+              : "SYNTHWAVE RHYTHM RACING  •  3 BPM-SYNCED LEVELS";
+          Utils.drawNeonText(ctx, bestText, LOGICAL_WIDTH / 2, 148, {
+            font: "bold 14px 'Segoe UI', sans-serif",
+            color: "#ffbe0b",
+            glowColor: "#ffbe0b",
+            glowBlur: 8,
+          });
+
+          // How Rhythm-Based Racing Works
+          ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+          Utils.drawRoundedRect(ctx, cardX + 36, 174, cardW - 72, 92, 10);
+          ctx.fill();
+
+          Utils.drawNeonText(ctx, "HOW RHYTHM RACING WORKS", LOGICAL_WIDTH / 2, 196, {
+            font: "bold 13px 'Segoe UI', sans-serif",
+            color: level.primaryColor,
+            glowColor: level.primaryColor,
+            glowBlur: 6,
+          });
+
+          ctx.fillStyle = "#d4dcff";
+          ctx.font = "14px 'Segoe UI', sans-serif";
+          ctx.textAlign = "center";
+          ctx.fillText(
+            "Match your inputs to the beat! Watch the Beat Sync Bar and listen to the BPM kick.",
+            LOGICAL_WIDTH / 2,
+            222
+          );
+          ctx.fillText(
+            "On-beat Acceleration & Drifting boost speed and build your Combo (up to x10).",
+            LOGICAL_WIDTH / 2,
+            244
+          );
+
+          // Keyboard Controls Box
+          ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
+          Utils.drawRoundedRect(ctx, cardX + 36, 282, cardW - 72, 178, 10);
+          ctx.fill();
+
+          Utils.drawNeonText(ctx, "CONTROLS", LOGICAL_WIDTH / 2, 304, {
+            font: "bold 13px 'Segoe UI', sans-serif",
+            color: level.secondaryColor,
+            glowColor: level.secondaryColor,
+            glowBlur: 6,
+          });
+
+          const controls = [
+            ["W / ↑ / SPACE", "Accelerate & Boost (Press ON BEAT)"],
+            ["SHIFT / E", "Initiate & Hold Drift (Press & Release ON BEAT)"],
+            ["A / D  or  ← / →", "Steer Left / Right"],
+            ["S / ↓", "Brake / Decelerate"],
+            ["R", "Restart Race  •  P: Pause  •  M: Mute Audio"],
+          ];
+
+          ctx.font = "14px 'Segoe UI', sans-serif";
+          controls.forEach(([key, desc], idx) => {
+            const rowY = 332 + idx * 26;
+            ctx.textAlign = "right";
+            ctx.fillStyle = "#ffbe0b";
+            ctx.font = "bold 13px 'Segoe UI', sans-serif";
+            ctx.fillText(key, LOGICAL_WIDTH / 2 - 16, rowY);
+
+            ctx.textAlign = "left";
+            ctx.fillStyle = "#e6ecff";
+            ctx.font = "13px 'Segoe UI', sans-serif";
+            ctx.fillText(desc, LOGICAL_WIDTH / 2 + 8, rowY);
+          });
+
+          // Interactive Start Button
+          const btnW = 250;
+          const btnH = 52;
+          const btnX = LOGICAL_WIDTH / 2 - btnW / 2;
+          const btnY = 486;
+          const pulseScale = 1 + this.beatPulse * 0.03;
+
+          ctx.save();
+          ctx.translate(LOGICAL_WIDTH / 2, btnY + btnH / 2);
+          ctx.scale(pulseScale, pulseScale);
+          ctx.shadowColor = level.primaryColor;
+          ctx.shadowBlur = 18 + this.beatPulse * 10;
+          const btnGrad = ctx.createLinearGradient(-btnW / 2, 0, btnW / 2, 0);
+          btnGrad.addColorStop(0, level.primaryColor);
+          btnGrad.addColorStop(1, level.secondaryColor);
+          ctx.fillStyle = btnGrad;
+          Utils.drawRoundedRect(ctx, -btnW / 2, -btnH / 2, btnW, btnH, 12);
+          ctx.fill();
+
+          Utils.drawNeonText(ctx, "START RACE", 0, 1, {
+            font: "bold 20px 'Segoe UI', sans-serif",
+            color: "#090b18",
+            glowColor: "#ffffff",
+            glowBlur: 4,
+          });
+          ctx.restore();
+
+          ctx.restore();
+        }
+
         drawOverlay(ctx, title, subtitle, promptText, accentColor) {
           ctx.save();
           ctx.fillStyle = "rgba(6, 6, 16, 0.78)";
@@ -1949,19 +2094,13 @@
           ctx.restore();
 
           if (this.state === GAME_STATES.MENU) {
-            this.drawOverlay(
-              ctx,
-              "BEAT RACER",
-              "A/D: Steer  •  W/Space ON BEAT: Accel  •  Shift/E ON BEAT: Drift",
-              "Press ENTER, SPACE, or Click to Start",
-              level.primaryColor
-            );
+            this.drawStartScreen(ctx, level);
           } else if (this.state === GAME_STATES.PAUSED) {
             this.drawOverlay(
               ctx,
               "PAUSED",
               `Current Score: ${this.score}`,
-              "Press P, ESC, or Click to Resume",
+              "Press P, ESC, or Click to Resume  •  R to Restart",
               level.primaryColor
             );
           } else if (this.state === GAME_STATES.LEVEL_COMPLETE) {
@@ -1971,7 +2110,7 @@
               isFinal ? "ALL LEVELS CLEAR!" : `LEVEL ${level.id} COMPLETE`,
               `Score: ${this.score}  •  Max Combo: x${this.maxCombo}  •  Best: ${this.bestScore}`,
               isFinal
-                ? "Press ENTER or Click for Menu"
+                ? "Press ENTER or Click for Menu  •  R to Restart"
                 : "Press ENTER, SPACE, or Click for Next Level",
               "#39ff14"
             );
@@ -1980,7 +2119,7 @@
               ctx,
               "GAME OVER",
               `Final Score: ${this.score}  •  Max Combo: x${this.maxCombo}  •  Best: ${this.bestScore}`,
-              "Press ENTER, SPACE, or Click to Retry",
+              "Press ENTER, SPACE, R, or Click to Retry",
               level.secondaryColor
             );
           }
