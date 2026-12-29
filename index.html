@@ -1299,7 +1299,10 @@
 
           this.state = GAME_STATES.MENU;
           this.levelIndex = 0;
+          this.unlockedLevelIndex = 0;
+          this.selectedLevelIndex = 0;
           this.score = 0;
+          this.levelStartScore = 0;
           this.levelScore = 0;
           this.levelPassed = true;
           this.bestScore = 0;
@@ -1339,18 +1342,28 @@
           return LEVELS[this.levelIndex];
         }
 
-        startNewGame() {
+        startNewGame(startIndex = this.selectedLevelIndex) {
           this.audio.unlock();
-          this.levelIndex = 0;
+          const safeIndex = Utils.clamp(startIndex, 0, this.unlockedLevelIndex);
+          this.levelIndex = safeIndex;
           this.score = 0;
           this.combo = 1;
           this.streak = 0;
           this.maxCombo = 1;
-          this.startLevel(0);
+          this.startLevel(safeIndex);
+        }
+
+        restartCurrentLevel() {
+          this.audio.unlock();
+          this.score = this.levelStartScore;
+          this.combo = 1;
+          this.streak = 0;
+          this.startLevel(this.levelIndex);
         }
 
         startLevel(index) {
           this.levelIndex = index;
+          this.levelStartScore = this.score;
           this.player.reset(this.currentLevel.maxEnergy || 100);
           this.entities = [];
           this.particles = [];
@@ -1367,6 +1380,8 @@
           );
           this.beatSystem.beatPulse = 1;
           this.feedbackTimer = 0;
+          this.shakeTimer = 0;
+          this.flashTimer = 0;
           this.safePathTimer = 0;
           this.state = GAME_STATES.PLAYING;
         }
@@ -1607,9 +1622,18 @@
             this.input.wasPressed("Space") ||
             clicked;
 
-          // Global quick restart (R) during active/end states
-          if (this.state !== GAME_STATES.MENU && this.input.wasPressed("KeyR")) {
-            this.startNewGame();
+          // Global quick restart of current level (R) or HUD Restart button click
+          const hudRestartBounds = { x: LOGICAL_WIDTH - 202, y: 120, w: 186, h: 28 };
+          const clickedHudRestart =
+            this.state === GAME_STATES.PLAYING &&
+            clicked &&
+            this.input.pointerPos.x >= hudRestartBounds.x &&
+            this.input.pointerPos.x <= hudRestartBounds.x + hudRestartBounds.w &&
+            this.input.pointerPos.y >= hudRestartBounds.y &&
+            this.input.pointerPos.y <= hudRestartBounds.y + hudRestartBounds.h;
+
+          if (this.state !== GAME_STATES.MENU && (this.input.wasPressed("KeyR") || clickedHudRestart)) {
+            this.restartCurrentLevel();
             return;
           }
 
@@ -1622,11 +1646,33 @@
           if (this.state === GAME_STATES.MENU) {
             this.beatSystem.update(dt);
             this.roadScroll = (this.roadScroll + 160 * dt) % 60;
+
+            // Level selection via keyboard (1, 2, 3) or clicking unlocked level pills
+            for (let i = 0; i < LEVELS.length; i++) {
+              if (this.input.wasPressed(`Digit${i + 1}`) && i <= this.unlockedLevelIndex) {
+                this.selectedLevelIndex = i;
+                this.levelIndex = i;
+              }
+              const pillX = LOGICAL_WIDTH / 2 - 204 + i * 140;
+              const pillY = 446;
+              if (
+                clicked &&
+                i <= this.unlockedLevelIndex &&
+                this.input.pointerPos.x >= pillX &&
+                this.input.pointerPos.x <= pillX + 128 &&
+                this.input.pointerPos.y >= pillY &&
+                this.input.pointerPos.y <= pillY + 28
+              ) {
+                this.selectedLevelIndex = i;
+                this.levelIndex = i;
+              }
+            }
+
             const btnBounds = {
               x: LOGICAL_WIDTH / 2 - 125,
-              y: 486,
+              y: 488,
               w: 250,
-              h: 52,
+              h: 50,
             };
             const clickedStartBtn =
               clicked &&
@@ -1636,7 +1682,7 @@
               this.input.pointerPos.y <= btnBounds.y + btnBounds.h;
 
             if (this.input.wasPressed("Enter") || this.input.wasPressed("Space") || clickedStartBtn) {
-              this.startNewGame();
+              this.startNewGame(this.selectedLevelIndex);
             }
             return;
           }
@@ -1655,7 +1701,7 @@
           if (this.state === GAME_STATES.LEVEL_COMPLETE) {
             if (confirmPressed) {
               if (!this.levelPassed) {
-                this.startLevel(this.levelIndex);
+                this.restartCurrentLevel();
               } else if (this.levelIndex + 1 < LEVELS.length) {
                 this.startLevel(this.levelIndex + 1);
               } else {
@@ -1667,7 +1713,7 @@
 
           if (this.state === GAME_STATES.GAME_OVER) {
             if (confirmPressed) {
-              this.startNewGame();
+              this.restartCurrentLevel();
             }
             return;
           }
@@ -1897,6 +1943,10 @@
           // Win Condition: Reach Finish Line and meet level score requirement
           if (this.distanceTraveled >= this.totalDistance) {
             this.levelPassed = this.levelScore >= level.targetScore;
+            if (this.levelPassed && this.levelIndex + 1 < LEVELS.length) {
+              this.unlockedLevelIndex = Math.max(this.unlockedLevelIndex, this.levelIndex + 1);
+              this.selectedLevelIndex = this.levelIndex + 1;
+            }
             this.state = GAME_STATES.LEVEL_COMPLETE;
             return;
           }
@@ -2483,6 +2533,15 @@
             98
           );
 
+          // Clickable HUD Restart Button
+          drawHudPanel(LOGICAL_WIDTH - 202, 120, 186, 28, level.secondaryColor);
+          Utils.drawNeonText(ctx, "↻ RESTART LEVEL [R]", LOGICAL_WIDTH - 109, 134, {
+            font: "bold 12px 'Segoe UI', sans-serif",
+            color: "#ffbe0b",
+            glowColor: "#ffbe0b",
+            glowBlur: 6,
+          });
+
           // Guided Starter Track Banner (Level 1) with live beat cue
           if (level.isGuided && this.state === GAME_STATES.PLAYING) {
             const stage = this.getStarterStage();
@@ -2637,10 +2696,10 @@
 
           // Keyboard Controls Box
           ctx.fillStyle = "rgba(255, 255, 255, 0.05)";
-          Utils.drawRoundedRect(ctx, cardX + 36, 282, cardW - 72, 178, 10);
+          Utils.drawRoundedRect(ctx, cardX + 36, 278, cardW - 72, 156, 10);
           ctx.fill();
 
-          Utils.drawNeonText(ctx, "CONTROLS", LOGICAL_WIDTH / 2, 304, {
+          Utils.drawNeonText(ctx, "CONTROLS", LOGICAL_WIDTH / 2, 298, {
             font: "bold 13px 'Segoe UI', sans-serif",
             color: level.secondaryColor,
             glowColor: level.secondaryColor,
@@ -2652,12 +2711,12 @@
             ["SHIFT / E", "Initiate & Hold Drift (Press & Release ON BEAT)"],
             ["A / D  or  ← / →", "Steer Left / Right"],
             ["S / ↓", "Brake / Decelerate"],
-            ["R", "Restart Race  •  P: Pause  •  M: Mute Audio"],
+            ["R", "Restart Level  •  P: Pause  •  M: Mute Audio"],
           ];
 
           ctx.font = "14px 'Segoe UI', sans-serif";
           controls.forEach(([key, desc], idx) => {
-            const rowY = 332 + idx * 26;
+            const rowY = 322 + idx * 24;
             ctx.textAlign = "right";
             ctx.fillStyle = "#ffbe0b";
             ctx.font = "bold 13px 'Segoe UI', sans-serif";
@@ -2669,11 +2728,41 @@
             ctx.fillText(desc, LOGICAL_WIDTH / 2 + 8, rowY);
           });
 
+          // Unlocked Level Selector Pills
+          for (let i = 0; i < LEVELS.length; i++) {
+            const lvl = LEVELS[i];
+            const unlocked = i <= this.unlockedLevelIndex;
+            const selected = i === this.selectedLevelIndex;
+            const pillX = LOGICAL_WIDTH / 2 - 204 + i * 140;
+            const pillY = 446;
+
+            ctx.save();
+            ctx.fillStyle = selected
+              ? "rgba(0, 240, 255, 0.2)"
+              : unlocked
+                ? "rgba(255, 255, 255, 0.06)"
+                : "rgba(255, 255, 255, 0.02)";
+            ctx.strokeStyle = selected ? lvl.primaryColor : unlocked ? "rgba(255,255,255,0.28)" : "rgba(255,255,255,0.1)";
+            ctx.lineWidth = selected ? 2 : 1;
+            Utils.drawRoundedRect(ctx, pillX, pillY, 128, 28, 7);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.fillStyle = unlocked ? (selected ? "#ffffff" : "#b8c7ff") : "rgba(255,255,255,0.35)";
+            ctx.font = "bold 11px 'Segoe UI', sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(
+              unlocked ? `LVL ${lvl.id}: ${lvl.name.split(" ")[0].toUpperCase()}` : `🔒 LVL ${lvl.id}`,
+              pillX + 64,
+              pillY + 18
+            );
+            ctx.restore();
+          }
+
           // Interactive Start Button
           const btnW = 250;
-          const btnH = 52;
-          const btnX = LOGICAL_WIDTH / 2 - btnW / 2;
-          const btnY = 486;
+          const btnH = 50;
+          const btnY = 488;
           const pulseScale = 1 + this.beatPulse * 0.03;
 
           ctx.save();
