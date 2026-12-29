@@ -350,7 +350,9 @@
         reset(bpm, timingScale = 1.0) {
           this.bpm = bpm;
           this.timingScale = timingScale;
-          this.beatInterval = 60 / bpm;
+          this.baseBeatInterval = 60 / bpm;
+          this.intervalMultiplier = 1.0;
+          this.beatInterval = this.baseBeatInterval;
           this.timer = 0;
           this.beatPhase = 0; // 0..1 within current beat
           this.beatCount = 0;
@@ -362,10 +364,11 @@
           this.disruptionTimer = 0;
         }
 
-        setTempo(bpm) {
-          if (this.bpm === bpm) return;
+        setTempo(bpm, intervalMultiplier = 1.0) {
           this.bpm = bpm;
-          this.beatInterval = 60 / bpm;
+          this.baseBeatInterval = 60 / bpm;
+          this.intervalMultiplier = intervalMultiplier;
+          this.beatInterval = this.baseBeatInterval * this.intervalMultiplier;
           this.timer = Math.min(this.timer, this.beatInterval * 0.95);
         }
 
@@ -1300,19 +1303,47 @@
           };
         }
 
+        getDynamicPattern(progress) {
+          // Gradually escalate rhythm sequences & beat interval multipliers across Level 3
+          if (progress < 0.35) {
+            return {
+              label: "GROOVE SEQUENCE",
+              bpm: 124,
+              cues: ["ACCEL", "HOLD", "DRIFT", "EXIT"],
+              multipliers: [1.0, 1.0, 1.15, 0.9],
+            };
+          }
+          if (progress < 0.72) {
+            return {
+              label: "SYNCOPATED SURGE",
+              bpm: 140,
+              cues: ["ACCEL", "ACCEL", "DRIFT", "EXIT"],
+              multipliers: [0.75, 0.75, 1.25, 1.0],
+            };
+          }
+          return {
+            label: "HYPERDRIVE FINALE",
+            bpm: 156,
+            cues: ["DRIFT", "HOLD", "ACCEL", "ACCEL"],
+            multipliers: [1.1, 0.95, 0.7, 0.7],
+          };
+        }
+
         onBeat(beatNum) {
           const level = this.currentLevel;
           this.audio.playBeatKick(beatNum % 4 === 1);
 
-          // Level 3: Alternating fast & slow beat patterns every 8 beats
-          if (level.hasTempoShifts && beatNum > 1 && (beatNum - 1) % 8 === 0) {
-            const isFastPhase = Math.floor((beatNum - 1) / 8) % 2 === 0;
-            const nextBpm = isFastPhase ? level.fastBpm : level.slowBpm;
-            this.beatSystem.setTempo(nextBpm);
-            this.showFeedback(
-              isFastPhase ? `FAST BEAT! ${nextBpm} BPM` : `SLOW GROOVE! ${nextBpm} BPM`,
-              isFastPhase ? "#ff006e" : "#00f0ff"
-            );
+          // Level 3: Dynamic rhythm sequences & changing beat intervals
+          if (level.hasTempoShifts) {
+            const progress = Utils.clamp(this.distanceTraveled / this.totalDistance, 0, 1);
+            const seq = this.getDynamicPattern(progress);
+            const seqStep = (beatNum - 1) % seq.cues.length;
+            const mult = seq.multipliers[seqStep];
+            this.beatSystem.setTempo(seq.bpm, mult);
+
+            if (beatNum > 1 && seqStep === 0 && Math.floor((beatNum - 1) / 4) % 2 === 0) {
+              this.showFeedback(`${seq.label}!`, level.primaryColor);
+            }
           }
 
           // Maintain active rhythm drift across beats
@@ -2308,6 +2339,47 @@
             ctx.font = "12px 'Segoe UI', sans-serif";
             ctx.textAlign = "center";
             ctx.fillText(stage.hint, LOGICAL_WIDTH / 2, 128);
+          }
+
+          // Level 3: Upcoming Beat Pattern Sequence Preview
+          if (level.hasTempoShifts && this.state === GAME_STATES.PLAYING) {
+            const seq = this.getDynamicPattern(progress);
+            const currentStep = this.beatSystem.measureBeat;
+            drawHudPanel(LOGICAL_WIDTH / 2 - 190, 94, 380, 42, level.primaryColor);
+
+            ctx.fillStyle = "#a8b8ff";
+            ctx.font = "bold 10px 'Segoe UI', sans-serif";
+            ctx.textAlign = "center";
+            ctx.fillText(`${seq.label}  •  NEXT PATTERN`, LOGICAL_WIDTH / 2, 106);
+
+            const cueColors = {
+              ACCEL: "#ffbe0b",
+              DRIFT: "#ff2a85",
+              HOLD: "#00f0ff",
+              EXIT: "#39ff14",
+            };
+
+            for (let i = 0; i < seq.cues.length; i++) {
+              const cue = seq.cues[i];
+              const isNow = i === currentStep;
+              const pillX = LOGICAL_WIDTH / 2 - 156 + i * 80;
+              const pillY = 113;
+              const pillColor = cueColors[cue] || "#ffffff";
+
+              ctx.save();
+              ctx.fillStyle = isNow ? pillColor : "rgba(255, 255, 255, 0.08)";
+              ctx.strokeStyle = pillColor;
+              ctx.lineWidth = isNow ? 2 : 1;
+              Utils.drawRoundedRect(ctx, pillX, pillY, 72, 18, 5);
+              ctx.fill();
+              ctx.stroke();
+
+              ctx.fillStyle = isNow ? "#090b18" : pillColor;
+              ctx.font = "bold 10px 'Segoe UI', sans-serif";
+              ctx.textAlign = "center";
+              ctx.fillText(cue, pillX + 36, pillY + 12);
+              ctx.restore();
+            }
           }
 
           // Floating Beat Feedback text near player ("PERFECT!", "GOOD!", "MISSED!")
