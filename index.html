@@ -1308,6 +1308,8 @@
           this.maxCombo = 1;
 
           this.elapsedInLevel = 0;
+          this.timeRemaining = this.currentLevel.durationSeconds + 8;
+          this.gameOverReason = "";
           this.levelScore = 0;
           this.levelPassed = true;
           this.distanceTraveled = 0;
@@ -1353,6 +1355,8 @@
           this.entities = [];
           this.particles = [];
           this.elapsedInLevel = 0;
+          this.timeRemaining = this.currentLevel.durationSeconds + 8;
+          this.gameOverReason = "";
           this.levelScore = 0;
           this.levelPassed = true;
           this.distanceTraveled = 0;
@@ -1461,6 +1465,13 @@
             cues: ["DRIFT", "HOLD", "ACCEL", "ACCEL"],
             multipliers: [1.1, 0.95, 0.7, 0.7],
           };
+        }
+
+        triggerGameOver(reason) {
+          this.gameOverReason = reason;
+          this.state = GAME_STATES.GAME_OVER;
+          this.audio.playHit();
+          this.triggerFlash("#ff1744", 0.35);
         }
 
         onBeat(beatNum) {
@@ -1671,6 +1682,7 @@
           const activeSpeed = level.scrollSpeed * this.player.speedFactor;
 
           this.elapsedInLevel += dt;
+          this.timeRemaining = Math.max(0, this.timeRemaining - dt);
           this.distanceTraveled += activeSpeed * dt;
           this.roadScroll = (this.roadScroll + activeSpeed * dt) % 60;
           if (this.feedbackTimer > 0) {
@@ -1867,7 +1879,7 @@
                   this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 20);
                   this.showFeedback(`HIT! -${scorePenalty} & DISRUPTED`, "#ff1744");
                   if (this.player.shield <= 0) {
-                    this.state = GAME_STATES.GAME_OVER;
+                    this.triggerGameOver("TOO MANY COLLISIONS! Shield depleted.");
                     return;
                   }
                 }
@@ -1882,9 +1894,22 @@
           }
           this.particles = this.particles.filter((p) => p.life > 0);
 
+          // Win Condition: Reach Finish Line and meet level score requirement
           if (this.distanceTraveled >= this.totalDistance) {
             this.levelPassed = this.levelScore >= level.targetScore;
             this.state = GAME_STATES.LEVEL_COMPLETE;
+            return;
+          }
+
+          // Lose Conditions: Exhausted Resources or Timeout
+          if (this.player.energy <= 0) {
+            this.triggerGameOver("ENERGY EXHAUSTED! Manage boosts & hit recharge beats.");
+            return;
+          }
+
+          if (this.timeRemaining <= 0) {
+            this.triggerGameOver("TIME EXPIRED! Reach the Finish Line faster.");
+            return;
           }
         }
 
@@ -2329,10 +2354,7 @@
           // 3. Top-Right Panel: Remaining Time, Shield, Sound & Timing Tally
           drawHudPanel(LOGICAL_WIDTH - 202, 12, 186, 102, level.secondaryColor);
 
-          const remainingSeconds = Math.max(
-            0,
-            (this.totalDistance - this.distanceTraveled) / level.scrollSpeed
-          );
+          const remainingSeconds = this.timeRemaining;
           Utils.drawNeonText(
             ctx,
             `TIME ${Utils.formatTime(remainingSeconds)}`,
@@ -2762,12 +2784,6 @@
           }
           ctx.restore();
 
-          this.audio.updateEngine(
-            this.player.speedFactor,
-            this.player.isDrifting,
-            this.state === GAME_STATES.PLAYING
-          );
-
           if (this.state === GAME_STATES.MENU) {
             this.drawStartScreen(ctx, level);
           } else if (this.state === GAME_STATES.PAUSED) {
@@ -2803,9 +2819,9 @@
             this.drawOverlay(
               ctx,
               "GAME OVER",
-              `Final Score: ${this.score}  •  Max Combo: x${this.maxCombo}  •  Best: ${this.bestScore}`,
+              `${this.gameOverReason}  •  Score: ${this.score} (Best: ${this.bestScore})`,
               "Press ENTER, SPACE, R, or Click to Retry",
-              level.secondaryColor
+              "#ff1744"
             );
           }
         }
