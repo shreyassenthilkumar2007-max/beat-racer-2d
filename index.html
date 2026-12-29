@@ -581,10 +581,19 @@
           this.combo = 1;
 
           this.elapsedInLevel = 0;
+          this.distanceTraveled = 0;
+          this.totalDistance = LEVELS[0].scrollSpeed * LEVELS[0].durationSeconds;
           this.roadScroll = 0;
           this.beatTimer = 0;
           this.beatCount = 0;
           this.beatPulse = 0;
+
+          this.stars = Array.from({ length: 36 }, () => ({
+            x: Utils.randRange(0, LOGICAL_WIDTH),
+            y: Utils.randRange(8, TRACK_CONFIG.horizonY - 18),
+            size: Utils.randRange(1.2, 2.6),
+            phase: Utils.randRange(0, Math.PI * 2),
+          }));
 
           this.entities = [];
           this.particles = [];
@@ -609,6 +618,8 @@
           this.entities = [];
           this.particles = [];
           this.elapsedInLevel = 0;
+          this.distanceTraveled = 0;
+          this.totalDistance = this.currentLevel.scrollSpeed * this.currentLevel.durationSeconds;
           this.beatTimer = 0;
           this.beatCount = 0;
           this.beatPulse = 1;
@@ -627,7 +638,12 @@
           this.beatPulse = 1;
           this.audio.playBeatKick(this.beatCount % 4 === 1);
 
-          // Spawn obstacles / gems aligned to the beat
+          // Spawn obstacles / gems aligned to the beat (leave final stretch clear for finish line)
+          const finishLineY = TRACK_CONFIG.playerY - (this.totalDistance - this.distanceTraveled);
+          if (finishLineY > TRACK_CONFIG.horizonY - 90) {
+            return;
+          }
+
           const lanes = [0, 1, 2, 3];
           const obstacleLane = Math.random() < level.obstacleChance
             ? Utils.randInt(0, TRACK_CONFIG.laneCount - 1)
@@ -704,6 +720,7 @@
           const activeSpeed = level.scrollSpeed * speedMultiplier;
 
           this.elapsedInLevel += dt;
+          this.distanceTraveled += activeSpeed * dt;
           this.roadScroll = (this.roadScroll + activeSpeed * dt) % 60;
           this.beatPulse = Math.max(0, this.beatPulse - dt * 4);
 
@@ -748,36 +765,164 @@
           }
           this.particles = this.particles.filter((p) => p.life > 0);
 
-          if (this.elapsedInLevel >= level.durationSeconds) {
+          if (this.distanceTraveled >= this.totalDistance) {
             this.state = GAME_STATES.LEVEL_COMPLETE;
           }
         }
 
+        drawCheckeredLine(ctx, y, label, accentColor) {
+          if (y < TRACK_CONFIG.horizonY - 12 || y > LOGICAL_HEIGHT + 30) return;
+
+          const lineHeight = 22;
+          const tileSize = 14;
+          const cols = Math.ceil(TRACK_CONFIG.roadWidth / tileSize);
+          const rows = 2;
+
+          ctx.save();
+          // Clip to road width
+          ctx.beginPath();
+          ctx.rect(TRACK_CONFIG.roadLeft, y - lineHeight / 2, TRACK_CONFIG.roadWidth, lineHeight);
+          ctx.clip();
+
+          for (let r = 0; r < rows; r++) {
+            for (let c = 0; c < cols; c++) {
+              const isLight = (r + c) % 2 === 0;
+              ctx.fillStyle = isLight ? "#f8fbff" : "#15172e";
+              ctx.fillRect(
+                TRACK_CONFIG.roadLeft + c * tileSize,
+                y - lineHeight / 2 + r * (lineHeight / rows),
+                tileSize,
+                lineHeight / rows
+              );
+            }
+          }
+          ctx.restore();
+
+          // Neon border & side gate pylons
+          ctx.save();
+          ctx.strokeStyle = accentColor;
+          ctx.shadowColor = accentColor;
+          ctx.shadowBlur = 14;
+          ctx.lineWidth = 3;
+          ctx.strokeRect(
+            TRACK_CONFIG.roadLeft,
+            y - lineHeight / 2,
+            TRACK_CONFIG.roadWidth,
+            lineHeight
+          );
+
+          // Left & right gate posts
+          ctx.fillStyle = accentColor;
+          ctx.fillRect(TRACK_CONFIG.roadLeft - 14, y - 16, 12, 32);
+          ctx.fillRect(TRACK_CONFIG.roadRight + 2, y - 16, 12, 32);
+
+          // Label badge centered on the line
+          ctx.fillStyle = "rgba(8, 10, 24, 0.88)";
+          Utils.drawRoundedRect(ctx, LOGICAL_WIDTH / 2 - 58, y - 13, 116, 26, 6);
+          ctx.fill();
+          ctx.stroke();
+
+          Utils.drawNeonText(ctx, label, LOGICAL_WIDTH / 2, y + 1, {
+            font: "bold 14px 'Segoe UI', sans-serif",
+            color: "#ffffff",
+            glowColor: accentColor,
+            glowBlur: 10,
+          });
+          ctx.restore();
+        }
+
         drawBackgroundAndTrack(ctx, level) {
-          // Sky gradient
+          // 1. Colorful sky gradient & twinkling stars
           const skyGrad = ctx.createLinearGradient(0, 0, 0, TRACK_CONFIG.horizonY);
           skyGrad.addColorStop(0, level.skyTop);
           skyGrad.addColorStop(1, level.skyBottom);
           ctx.fillStyle = skyGrad;
           ctx.fillRect(0, 0, LOGICAL_WIDTH, TRACK_CONFIG.horizonY);
 
-          // Beat-reactive synthwave sun
-          const sunRadius = 46 + this.beatPulse * 6;
+          for (const star of this.stars) {
+            const alpha = 0.35 + 0.45 * Math.sin(this.elapsedInLevel * 2.5 + star.phase);
+            ctx.fillStyle = `rgba(255, 255, 255, ${alpha.toFixed(2)})`;
+            ctx.fillRect(star.x, star.y, star.size, star.size);
+          }
+
+          // 2. Beat-reactive synthwave sun
+          const sunRadius = 48 + this.beatPulse * 6;
           ctx.save();
           ctx.beginPath();
-          ctx.arc(LOGICAL_WIDTH / 2, TRACK_CONFIG.horizonY - 12, sunRadius, Math.PI, 0);
-          ctx.fillStyle = level.secondaryColor;
+          ctx.arc(LOGICAL_WIDTH / 2, TRACK_CONFIG.horizonY - 10, sunRadius, Math.PI, 0);
+          const sunGrad = ctx.createLinearGradient(
+            LOGICAL_WIDTH / 2,
+            TRACK_CONFIG.horizonY - 10 - sunRadius,
+            LOGICAL_WIDTH / 2,
+            TRACK_CONFIG.horizonY - 10
+          );
+          sunGrad.addColorStop(0, "#ffbe0b");
+          sunGrad.addColorStop(1, level.secondaryColor);
+          ctx.fillStyle = sunGrad;
           ctx.shadowColor = level.secondaryColor;
           ctx.shadowBlur = 24;
           ctx.fill();
           ctx.restore();
 
-          // Ground
-          ctx.fillStyle = "#080814";
+          // 3. Distant neon mountain / skyline silhouette
+          ctx.save();
+          ctx.fillStyle = "#0b0d1f";
+          ctx.beginPath();
+          ctx.moveTo(0, TRACK_CONFIG.horizonY);
+          const peaks = [
+            [0, 110], [80, 74], [155, 102], [235, 62], [320, 98],
+            [400, 82], [580, 82], [660, 98], [745, 60], [825, 102], [900, 72], [980, 108]
+          ];
+          for (const [px, py] of peaks) {
+            ctx.lineTo(px, py);
+          }
+          ctx.lineTo(LOGICAL_WIDTH, TRACK_CONFIG.horizonY);
+          ctx.closePath();
+          ctx.fill();
+          ctx.strokeStyle = level.primaryColor;
+          ctx.globalAlpha = 0.35;
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.restore();
+
+          // 4. Ground & side synthwave grid
+          const groundGrad = ctx.createLinearGradient(0, TRACK_CONFIG.horizonY, 0, LOGICAL_HEIGHT);
+          groundGrad.addColorStop(0, "#120c28");
+          groundGrad.addColorStop(1, "#060611");
+          ctx.fillStyle = groundGrad;
           ctx.fillRect(0, TRACK_CONFIG.horizonY, LOGICAL_WIDTH, LOGICAL_HEIGHT - TRACK_CONFIG.horizonY);
 
-          // Track surface
-          ctx.fillStyle = "#101226";
+          ctx.save();
+          ctx.strokeStyle = level.secondaryColor;
+          ctx.globalAlpha = 0.16;
+          ctx.lineWidth = 1;
+          for (let y = TRACK_CONFIG.horizonY + (this.roadScroll % 40); y < LOGICAL_HEIGHT; y += 40) {
+            ctx.beginPath();
+            ctx.moveTo(0, y);
+            ctx.lineTo(TRACK_CONFIG.roadLeft, y);
+            ctx.moveTo(TRACK_CONFIG.roadRight, y);
+            ctx.lineTo(LOGICAL_WIDTH, y);
+            ctx.stroke();
+          }
+          ctx.restore();
+
+          // 5. Side beat equalizer pillars flanking the track
+          const barCount = 6;
+          for (let i = 0; i < barCount; i++) {
+            const y = TRACK_CONFIG.horizonY + 42 + i * 76;
+            const pulse = 14 + Math.abs(Math.sin(this.beatCount * 0.9 + i)) * (26 + this.beatPulse * 24);
+            ctx.save();
+            ctx.fillStyle = i % 2 === 0 ? level.primaryColor : level.secondaryColor;
+            ctx.globalAlpha = 0.35 + this.beatPulse * 0.35;
+            Utils.drawRoundedRect(ctx, TRACK_CONFIG.roadLeft - 38 - pulse, y, pulse, 16, 4);
+            ctx.fill();
+            Utils.drawRoundedRect(ctx, TRACK_CONFIG.roadRight + 38, y, pulse, 16, 4);
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // 6. Road surface & subtle lane shading
+          ctx.fillStyle = "#11142b";
           ctx.fillRect(
             TRACK_CONFIG.roadLeft,
             TRACK_CONFIG.horizonY,
@@ -785,18 +930,45 @@
             LOGICAL_HEIGHT - TRACK_CONFIG.horizonY
           );
 
-          // Track neon borders
+          for (let lane = 0; lane < TRACK_CONFIG.laneCount; lane++) {
+            if (lane % 2 === 0) {
+              ctx.fillStyle = "rgba(255, 255, 255, 0.025)";
+              ctx.fillRect(
+                TRACK_CONFIG.roadLeft + lane * TRACK_CONFIG.laneWidth,
+                TRACK_CONFIG.horizonY,
+                TRACK_CONFIG.laneWidth,
+                LOGICAL_HEIGHT - TRACK_CONFIG.horizonY
+              );
+            }
+          }
+
+          // 7. Colorful alternating track border rumble strips (kerbs)
+          const kerbWidth = 14;
+          const kerbSegH = 30;
+          const kerbOffset = this.roadScroll % (kerbSegH * 2);
+          for (let y = TRACK_CONFIG.horizonY - kerbSegH * 2 + kerbOffset; y < LOGICAL_HEIGHT; y += kerbSegH) {
+            const segTop = Math.max(TRACK_CONFIG.horizonY, y);
+            const segBottom = Math.min(LOGICAL_HEIGHT, y + kerbSegH);
+            if (segBottom <= segTop) continue;
+
+            const segIndex = Math.floor((y - kerbOffset) / kerbSegH);
+            const isAccent = Math.abs(segIndex) % 2 === 0;
+            ctx.fillStyle = isAccent ? level.secondaryColor : "#f4f6ff";
+            ctx.fillRect(TRACK_CONFIG.roadLeft - kerbWidth, segTop, kerbWidth, segBottom - segTop);
+            ctx.fillRect(TRACK_CONFIG.roadRight, segTop, kerbWidth, segBottom - segTop);
+          }
+
+          // Outer neon track rails
           ctx.save();
           ctx.strokeStyle = level.primaryColor;
           ctx.shadowColor = level.primaryColor;
           ctx.shadowBlur = 12 + this.beatPulse * 8;
-          ctx.lineWidth = 4;
-
+          ctx.lineWidth = 3;
           ctx.beginPath();
-          ctx.moveTo(TRACK_CONFIG.roadLeft, TRACK_CONFIG.horizonY);
-          ctx.lineTo(TRACK_CONFIG.roadLeft, LOGICAL_HEIGHT);
-          ctx.moveTo(TRACK_CONFIG.roadRight, TRACK_CONFIG.horizonY);
-          ctx.lineTo(TRACK_CONFIG.roadRight, LOGICAL_HEIGHT);
+          ctx.moveTo(TRACK_CONFIG.roadLeft - kerbWidth, TRACK_CONFIG.horizonY);
+          ctx.lineTo(TRACK_CONFIG.roadLeft - kerbWidth, LOGICAL_HEIGHT);
+          ctx.moveTo(TRACK_CONFIG.roadRight + kerbWidth, TRACK_CONFIG.horizonY);
+          ctx.lineTo(TRACK_CONFIG.roadRight + kerbWidth, LOGICAL_HEIGHT);
           ctx.stroke();
           ctx.restore();
 
@@ -808,9 +980,9 @@
           ctx.lineTo(LOGICAL_WIDTH, TRACK_CONFIG.horizonY);
           ctx.stroke();
 
-          // Scrolling lane dividers
-          ctx.strokeStyle = "rgba(255, 255, 255, 0.22)";
-          ctx.lineWidth = 2;
+          // 8. Scrolling lane dividers & directional racing-path chevrons
+          ctx.strokeStyle = "rgba(255, 255, 255, 0.28)";
+          ctx.lineWidth = 2.5;
           for (let lane = 1; lane < TRACK_CONFIG.laneCount; lane++) {
             const x = TRACK_CONFIG.roadLeft + lane * TRACK_CONFIG.laneWidth;
             for (let y = TRACK_CONFIG.horizonY + this.roadScroll - 60; y < LOGICAL_HEIGHT; y += 60) {
@@ -821,6 +993,31 @@
               ctx.stroke();
             }
           }
+
+          // Racing path chevrons
+          ctx.save();
+          ctx.strokeStyle = level.primaryColor;
+          ctx.globalAlpha = 0.16 + this.beatPulse * 0.14;
+          ctx.lineWidth = 2;
+          for (let lane = 0; lane < TRACK_CONFIG.laneCount; lane++) {
+            const cx = Utils.getLaneCenterX(lane);
+            for (let y = TRACK_CONFIG.horizonY + ((this.roadScroll * 2) % 120); y < LOGICAL_HEIGHT; y += 120) {
+              if (y < TRACK_CONFIG.horizonY + 12) continue;
+              ctx.beginPath();
+              ctx.moveTo(cx - 14, y + 8);
+              ctx.lineTo(cx, y - 4);
+              ctx.lineTo(cx + 14, y + 8);
+              ctx.stroke();
+            }
+          }
+          ctx.restore();
+
+          // 9. Clear Starting Point & Finishing Line
+          const startLineY = TRACK_CONFIG.playerY - 58 + this.distanceTraveled;
+          this.drawCheckeredLine(ctx, startLineY, "START", level.primaryColor);
+
+          const finishLineY = TRACK_CONFIG.playerY - (this.totalDistance - this.distanceTraveled);
+          this.drawCheckeredLine(ctx, finishLineY, "FINISH", "#39ff14");
         }
 
         drawHUD(ctx, level) {
@@ -849,7 +1046,7 @@
             }
           );
 
-          const progress = Utils.clamp(this.elapsedInLevel / level.durationSeconds, 0, 1);
+          const progress = Utils.clamp(this.distanceTraveled / this.totalDistance, 0, 1);
           const barW = 260;
           const barH = 8;
           const barX = LOGICAL_WIDTH / 2 - barW / 2;
