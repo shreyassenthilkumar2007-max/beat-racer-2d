@@ -299,6 +299,91 @@
           osc.start(now);
           osc.stop(now + 0.23);
         }
+
+        playMiss() {
+          if (this.muted || !this.ctx) return;
+          const now = this.ctx.currentTime;
+          const osc = this.ctx.createOscillator();
+          const gain = this.ctx.createGain();
+
+          osc.type = "triangle";
+          osc.frequency.setValueAtTime(110, now);
+          osc.frequency.exponentialRampToValueAtTime(75, now + 0.09);
+
+          gain.gain.setValueAtTime(0.11, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+
+          osc.connect(gain);
+          gain.connect(this.ctx.destination);
+          osc.start(now);
+          osc.stop(now + 0.11);
+        }
+      }
+
+      // =========================================================================
+      // 4B. RHYTHM BEAT SYSTEM
+      // =========================================================================
+      class BeatSystem {
+        constructor(bpm = 110) {
+          this.reset(bpm);
+        }
+
+        reset(bpm) {
+          this.bpm = bpm;
+          this.beatInterval = 60 / bpm;
+          this.timer = 0;
+          this.beatPhase = 0; // 0..1 within current beat
+          this.beatCount = 0;
+          this.beatPulse = 0;
+          this.lastActionBeat = -1;
+        }
+
+        get measureBeat() {
+          return ((this.beatCount - 1) % 4 + 4) % 4; // 0..3
+        }
+
+        isInBeatWindow() {
+          const distToBeat = Math.min(this.beatPhase, 1 - this.beatPhase) * this.beatInterval;
+          return distToBeat <= 0.18;
+        }
+
+        update(dt, onBeatCallback) {
+          this.beatPulse = Math.max(0, this.beatPulse - dt * 4.2);
+          this.timer += dt;
+
+          while (this.timer >= this.beatInterval) {
+            this.timer -= this.beatInterval;
+            this.beatCount += 1;
+            this.beatPulse = 1;
+            if (onBeatCallback) {
+              onBeatCallback(this.beatCount);
+            }
+          }
+
+          this.beatPhase = this.timer / this.beatInterval;
+        }
+
+        evaluateAction() {
+          // Nearest beat index (current or upcoming)
+          const nearestBeat = this.beatPhase <= 0.5 ? this.beatCount : this.beatCount + 1;
+          const distSeconds = Math.min(this.beatPhase, 1 - this.beatPhase) * this.beatInterval;
+
+          // Prevent multiple synced actions on the exact same beat
+          if (nearestBeat === this.lastActionBeat) {
+            return { onBeat: false, quality: "COOLDOWN" };
+          }
+
+          if (distSeconds <= 0.105) {
+            this.lastActionBeat = nearestBeat;
+            return { onBeat: true, quality: "PERFECT", bonus: 150 };
+          }
+          if (distSeconds <= 0.185) {
+            this.lastActionBeat = nearestBeat;
+            return { onBeat: true, quality: "GOOD", bonus: 75 };
+          }
+
+          return { onBeat: false, quality: "OFF BEAT", bonus: 0 };
+        }
       }
 
       // =========================================================================
@@ -422,12 +507,7 @@
             if (this.vx > 0) this.vx = 0;
           }
 
-          // 2. Acceleration, deceleration & boost
-          if (input.wasPressed("Space") && this.boostCooldown <= 0) {
-            this.boostTimer = 0.45;
-            this.boostCooldown = 1.15;
-          }
-
+          // 2. Acceleration, deceleration (boost is synchronized via BeatSystem)
           const accelHeld = input.isHeld("ArrowUp") || input.isHeld("KeyW");
           const brakeHeld = input.isHeld("ArrowDown") || input.isHeld("KeyS");
           this.isBraking = brakeHeld && !this.isBoosting();
@@ -486,6 +566,10 @@
           if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
           if (this.boostTimer > 0) this.boostTimer = Math.max(0, this.boostTimer - dt);
           if (this.boostCooldown > 0) this.boostCooldown = Math.max(0, this.boostCooldown - dt);
+        }
+
+        triggerBeatBoost() {
+          this.boostTimer = 0.48;
         }
 
         isBoosting() {
@@ -746,6 +830,7 @@
           this.ctx = canvas.getContext("2d");
           this.input = new InputManager(canvas);
           this.audio = new BeatAudio();
+          this.beatSystem = new BeatSystem(LEVELS[0].bpm);
           this.player = new Player();
 
           this.state = GAME_STATES.MENU;
@@ -758,9 +843,9 @@
           this.distanceTraveled = 0;
           this.totalDistance = LEVELS[0].scrollSpeed * LEVELS[0].durationSeconds;
           this.roadScroll = 0;
-          this.beatTimer = 0;
-          this.beatCount = 0;
-          this.beatPulse = 0;
+          this.feedbackText = "";
+          this.feedbackColor = "#00f0ff";
+          this.feedbackTimer = 0;
 
           this.stars = Array.from({ length: 36 }, () => ({
             x: Utils.randRange(0, LOGICAL_WIDTH),
@@ -794,9 +879,9 @@
           this.elapsedInLevel = 0;
           this.distanceTraveled = 0;
           this.totalDistance = this.currentLevel.scrollSpeed * this.currentLevel.durationSeconds;
-          this.beatTimer = 0;
-          this.beatCount = 0;
-          this.beatPulse = 1;
+          this.beatSystem.reset(this.currentLevel.bpm);
+          this.beatSystem.beatPulse = 1;
+          this.feedbackTimer = 0;
           this.state = GAME_STATES.PLAYING;
         }
 
@@ -806,32 +891,49 @@
           }
         }
 
-        onBeat() {
-          const level = this.currentLevel;
-          this.beatCount += 1;
-          this.beatPulse = 1;
-          this.audio.playBeatKick(this.beatCount % 4 === 1);
+        get beatPulse() {
+          return this.beatSystem.beatPulse;
+        }
 
-          // Spawn obstacles / gems aligned to the beat (leave final stretch clear for finish line)
+        get beatCount() {
+          return this.beatSystem.beatCount;
+        }
+
+        showFeedback(text, color) {
+          this.feedbackText = text;
+          this.feedbackColor = color;
+          this.feedbackTimer = 0.75;
+        }
+
+        onBeat(beatNum) {
+          const level = this.currentLevel;
+          this.audio.playBeatKick(beatNum % 4 === 1);
+
+          // Spawn rhythmic patterns aligned to the beat (leave final stretch clear for finish line)
           const finishLineY = TRACK_CONFIG.playerY - (this.totalDistance - this.distanceTraveled);
           if (finishLineY > TRACK_CONFIG.horizonY - 90) {
             return;
           }
 
-          const lanes = [0, 1, 2, 3];
-          const obstacleLane = Math.random() < level.obstacleChance
-            ? Utils.randInt(0, TRACK_CONFIG.laneCount - 1)
-            : -1;
+          // Deterministic 8-beat musical wave patterns synchronized with the BPM
+          const step = (beatNum - 1) % 8;
+          const gemPattern = [0, 1, 2, 3, 2, 1, 0, 2];
+          const gemLane = (gemPattern[step] + level.id - 1) % TRACK_CONFIG.laneCount;
+
+          // Place obstacles on accented/alternating beats without blocking the gem lane
+          let obstacleLane = -1;
+          if (step % 2 === 1 || level.id >= 2) {
+            const obsOffset = step % 4 === 1 ? 2 : 1;
+            const candidate = (gemLane + obsOffset) % TRACK_CONFIG.laneCount;
+            if (beatNum % 2 === 0 || level.id === 3) {
+              obstacleLane = candidate;
+            }
+          }
 
           if (obstacleLane !== -1) {
             this.entities.push(new TrackEntity("obstacle", obstacleLane, TRACK_CONFIG.horizonY - 20));
           }
-
-          if (Math.random() < level.gemChance) {
-            const freeLanes = lanes.filter((l) => l !== obstacleLane);
-            const gemLane = freeLanes[Utils.randInt(0, freeLanes.length - 1)];
-            this.entities.push(new TrackEntity("gem", gemLane, TRACK_CONFIG.horizonY - 20));
-          }
+          this.entities.push(new TrackEntity("gem", gemLane, TRACK_CONFIG.horizonY - 20));
         }
 
         update(dt) {
@@ -846,7 +948,7 @@
             clicked;
 
           if (this.state === GAME_STATES.MENU) {
-            this.beatPulse = Math.max(0, this.beatPulse - dt * 2.5);
+            this.beatSystem.update(dt);
             this.roadScroll = (this.roadScroll + 160 * dt) % 60;
             if (confirmPressed) {
               this.startNewGame();
@@ -895,13 +997,31 @@
           this.elapsedInLevel += dt;
           this.distanceTraveled += activeSpeed * dt;
           this.roadScroll = (this.roadScroll + activeSpeed * dt) % 60;
-          this.beatPulse = Math.max(0, this.beatPulse - dt * 4);
+          if (this.feedbackTimer > 0) {
+            this.feedbackTimer = Math.max(0, this.feedbackTimer - dt);
+          }
 
-          const beatInterval = 60 / level.bpm;
-          this.beatTimer += dt;
-          while (this.beatTimer >= beatInterval) {
-            this.beatTimer -= beatInterval;
-            this.onBeat();
+          this.beatSystem.update(dt, (beatNum) => this.onBeat(beatNum));
+
+          // Beat-synchronized boost action (Space): only activates on-beat
+          if (this.input.wasPressed("Space")) {
+            const result = this.beatSystem.evaluateAction();
+            if (result.onBeat) {
+              this.player.triggerBeatBoost();
+              this.combo = Math.min(10, this.combo + 1);
+              this.score += result.bonus * this.combo;
+              this.bestScore = Math.max(this.bestScore, this.score);
+              this.audio.playCollect(this.combo);
+              this.spawnParticles(this.player.x, this.player.y, "#ffbe0b", 16);
+              this.showFeedback(
+                `${result.quality}! +${result.bonus * this.combo}`,
+                result.quality === "PERFECT" ? "#39ff14" : "#ffbe0b"
+              );
+            } else if (result.quality === "OFF BEAT") {
+              this.combo = 1;
+              this.audio.playMiss();
+              this.showFeedback("OFF BEAT!", "#ff2a85");
+            }
           }
 
           this.player.update(dt, this.input, activeSpeed);
@@ -1254,6 +1374,78 @@
             LOGICAL_WIDTH - 28,
             74
           );
+
+          // 4-Beat Measure Pips (below progress bar)
+          const activeBeat = this.beatSystem.measureBeat;
+          for (let i = 0; i < 4; i++) {
+            const pipX = LOGICAL_WIDTH / 2 - 42 + i * 28;
+            const pipY = 68;
+            const isCurrent = i === activeBeat;
+            const r = isCurrent ? 5 + this.beatPulse * 2.5 : 4;
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(pipX, pipY, r, 0, Math.PI * 2);
+            ctx.fillStyle = isCurrent
+              ? i === 0
+                ? "#ffbe0b"
+                : level.primaryColor
+              : "rgba(255, 255, 255, 0.2)";
+            if (isCurrent) {
+              ctx.shadowColor = ctx.fillStyle;
+              ctx.shadowBlur = 10;
+            }
+            ctx.fill();
+            ctx.restore();
+          }
+
+          // Bottom-center Converging Beat Sync Bar (for Space Beat-Boost timing)
+          const syncY = LOGICAL_HEIGHT - 22;
+          const syncHalfW = 140;
+          const inWindow = this.beatSystem.isInBeatWindow();
+          const phase = this.beatSystem.beatPhase; // 0..1
+          const markerOffset = (1 - phase) * syncHalfW;
+
+          ctx.save();
+          // Bar track
+          ctx.fillStyle = "rgba(8, 10, 24, 0.8)";
+          Utils.drawRoundedRect(ctx, LOGICAL_WIDTH / 2 - syncHalfW - 12, syncY - 11, (syncHalfW + 12) * 2, 22, 11);
+          ctx.fill();
+
+          // Left & right converging beat markers
+          ctx.fillStyle = inWindow ? "#39ff14" : level.primaryColor;
+          ctx.fillRect(LOGICAL_WIDTH / 2 - markerOffset - 3, syncY - 7, 6, 14);
+          ctx.fillRect(LOGICAL_WIDTH / 2 + markerOffset - 3, syncY - 7, 6, 14);
+
+          // Center beat target diamond
+          ctx.translate(LOGICAL_WIDTH / 2, syncY);
+          const targetScale = 1 + this.beatPulse * 0.25;
+          ctx.scale(targetScale, targetScale);
+          ctx.rotate(Math.PI / 4);
+          ctx.strokeStyle = inWindow ? "#39ff14" : "#ffbe0b";
+          ctx.shadowColor = ctx.strokeStyle;
+          ctx.shadowBlur = inWindow ? 14 : 6;
+          ctx.lineWidth = 2;
+          ctx.strokeRect(-7, -7, 14, 14);
+          ctx.restore();
+
+          // Floating Beat Feedback text ("PERFECT!", "GOOD!", "OFF BEAT!")
+          if (this.feedbackTimer > 0) {
+            ctx.save();
+            ctx.globalAlpha = Utils.clamp(this.feedbackTimer / 0.75, 0, 1);
+            Utils.drawNeonText(
+              ctx,
+              this.feedbackText,
+              this.player.x,
+              this.player.y - 68 - (0.75 - this.feedbackTimer) * 26,
+              {
+                font: "bold 18px 'Segoe UI', sans-serif",
+                color: this.feedbackColor,
+                glowColor: this.feedbackColor,
+                glowBlur: 12,
+              }
+            );
+            ctx.restore();
+          }
         }
 
         drawOverlay(ctx, title, subtitle, promptText, accentColor) {
@@ -1294,6 +1486,18 @@
             entity.draw(ctx, level, this.beatPulse);
           }
 
+          // Subtle beat-sync ring around player when inside the beat window
+          if (this.state === GAME_STATES.PLAYING && this.beatSystem.isInBeatWindow()) {
+            ctx.save();
+            ctx.beginPath();
+            ctx.arc(this.player.x, this.player.y, 46 + this.beatPulse * 8, 0, Math.PI * 2);
+            ctx.strokeStyle = "#ffbe0b";
+            ctx.globalAlpha = 0.28 + this.beatPulse * 0.25;
+            ctx.lineWidth = 2;
+            ctx.stroke();
+            ctx.restore();
+          }
+
           this.player.draw(ctx, level.primaryColor, this.beatPulse);
 
           for (const p of this.particles) {
@@ -1308,7 +1512,7 @@
             this.drawOverlay(
               ctx,
               "BEAT RACER",
-              "WASD / Arrows: Steer, Accelerate & Brake  •  Space: Boost  •  P: Pause",
+              "WASD / Arrows: Drive  •  Space ON BEAT: Beat Boost  •  P: Pause",
               "Press ENTER, SPACE, or Click to Start",
               level.primaryColor
             );
