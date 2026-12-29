@@ -459,6 +459,7 @@
           durationSeconds: 34,
           targetScore: 800,
           turnIntensity: 8,
+          energyRegenScale: 1.0,
           isGuided: true,
           primaryColor: "#00f0ff",
           secondaryColor: "#ff2a85",
@@ -468,11 +469,12 @@
         {
           id: 2,
           name: "Cyber Pulse",
-          bpm: 120,
-          scrollSpeed: 420,
-          durationSeconds: 36,
-          targetScore: 1800,
-          turnIntensity: 18,
+          bpm: 126,
+          scrollSpeed: 435,
+          durationSeconds: 38,
+          targetScore: 2200,
+          turnIntensity: 24,
+          energyRegenScale: 0.85,
           isGuided: false,
           primaryColor: "#39ff14",
           secondaryColor: "#00f0ff",
@@ -482,11 +484,12 @@
         {
           id: 3,
           name: "Hyperdrive",
-          bpm: 140,
+          bpm: 142,
           scrollSpeed: 500,
           durationSeconds: 42,
-          targetScore: 3000,
-          turnIntensity: 26,
+          targetScore: 3200,
+          turnIntensity: 28,
+          energyRegenScale: 0.75,
           isGuided: false,
           primaryColor: "#ffbe0b",
           secondaryColor: "#ff006e",
@@ -555,7 +558,7 @@
           this.energy = Math.min(this.maxEnergy, this.energy + amount);
         }
 
-        update(dt, input, scrollSpeed = 360) {
+        update(dt, input, scrollSpeed = 360, energyRegenScale = 1.0) {
           // 1. Steering input (smooth continuous control)
           let steerDir = 0;
           if (input.isHeld("ArrowLeft") || input.isHeld("KeyA")) steerDir -= 1;
@@ -603,8 +606,8 @@
           } else if (accelHeld && !this.isBoosting()) {
             this.consumeEnergy(12 * dt);
           } else if (!this.isBoosting()) {
-            // Passive recharge when cruising or braking
-            this.restoreEnergy((this.isBraking ? 16 : 9) * dt);
+            // Passive recharge when cruising or braking (scaled by level difficulty)
+            this.restoreEnergy((this.isBraking ? 16 : 9) * energyRegenScale * dt);
           }
 
           let targetSpeed = 1.0;
@@ -1282,25 +1285,30 @@
               }
             }
           } else {
-            // Levels 2 & 3: Full 8-beat wave patterns + environmental switches & gates
-            const gemPattern = [0, 1, 2, 3, 2, 1, 0, 2];
-            gemLane = (gemPattern[step] + level.id - 1) % TRACK_CONFIG.laneCount;
+            // Levels 2 & 3: Faster 16-beat chicane/turn patterns + environmental switches & gates
+            const step16 = (beatNum - 1) % 16;
+            const chicanePattern = [0, 1, 2, 3, 3, 2, 1, 0, 1, 3, 2, 0, 1, 2, 3, 1];
+            gemLane = (chicanePattern[step16] + level.id - 2) % TRACK_CONFIG.laneCount;
 
             if (beatNum % 8 === 2) {
-              // Place a secondary environmental switch in the gem lane
+              // Secondary environmental switch in the gem lane
               this.entities.push(new TrackEntity("switch", gemLane, TRACK_CONFIG.horizonY - 20));
             } else if (beatNum % 8 === 5) {
-              // Place a laser gate across the middle lanes (opened by activating the switch!)
+              // Laser gate across middle lanes (opened by activating the switch)
               const gateEntity = new TrackEntity("gate", 1, TRACK_CONFIG.horizonY - 20);
               gateEntity.x = LOGICAL_WIDTH / 2;
               gateEntity.opened = this.safePathTimer > 0;
               this.entities.push(gateEntity);
-            } else if (step % 2 === 1 || level.id >= 2) {
-              const obsOffset = step % 4 === 1 ? 2 : 1;
+
+              // Flanking corner obstacle on outer edge to reward clean gate/turn line
+              const flankLane = step16 < 8 ? 0 : 3;
+              this.entities.push(new TrackEntity("corner", flankLane, TRACK_CONFIG.horizonY - 20));
+            } else {
+              const obsOffset = step16 % 4 === 1 ? 2 : 1;
               const candidate = (gemLane + obsOffset) % TRACK_CONFIG.laneCount;
-              if (beatNum % 2 === 0 || level.id === 3) {
+              if (beatNum % 2 === 0 || level.id === 3 || step16 >= 8) {
                 obstacleLane = candidate;
-                const obstacleTypes = ["barrier", "corner", "hazard"];
+                const obstacleTypes = ["corner", "barrier", "hazard"];
                 obstacleType = obstacleTypes[(beatNum + level.id) % obstacleTypes.length];
               }
             }
@@ -1498,7 +1506,7 @@
             }
           }
 
-          this.player.update(dt, this.input, activeSpeed);
+          this.player.update(dt, this.input, activeSpeed, level.energyRegenScale || 1.0);
 
           const playerBox = this.player.getHitbox();
           for (const entity of this.entities) {
