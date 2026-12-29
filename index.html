@@ -357,11 +357,27 @@
         reset() {
           this.lane = 1;
           this.x = Utils.getLaneCenterX(this.lane);
-          this.targetX = this.x;
-          this.y = TRACK_CONFIG.playerY;
-          this.width = 46;
-          this.height = 76;
+          this.baseY = TRACK_CONFIG.playerY;
+          this.y = this.baseY;
+          this.width = 48;
+          this.height = 80;
+
+          // Smooth physics: steering, acceleration, deceleration & drift
+          this.vx = 0;
+          this.maxSteerSpeed = 390;
+          this.steerAccel = 2400;
+          this.steerFriction = 1800;
+
+          this.speedFactor = 1.0;
+          this.minSpeedFactor = 0.62;
+          this.maxSpeedFactor = 1.38;
+          this.boostSpeedFactor = 1.6;
+
           this.tilt = 0;
+          this.steerAngle = 0;
+          this.isDrifting = false;
+          this.isBraking = false;
+          this.driftTrails = [];
 
           this.maxShield = 3;
           this.shield = this.maxShield;
@@ -371,26 +387,101 @@
           this.boostCooldown = 0;
         }
 
-        update(dt, input) {
-          if (input.wasPressed("ArrowLeft") || input.wasPressed("KeyA")) {
-            this.lane = Utils.clamp(this.lane - 1, 0, TRACK_CONFIG.laneCount - 1);
-          }
-          if (input.wasPressed("ArrowRight") || input.wasPressed("KeyD")) {
-            this.lane = Utils.clamp(this.lane + 1, 0, TRACK_CONFIG.laneCount - 1);
+        update(dt, input, scrollSpeed = 360) {
+          // 1. Steering input (smooth continuous control)
+          let steerDir = 0;
+          if (input.isHeld("ArrowLeft") || input.isHeld("KeyA")) steerDir -= 1;
+          if (input.isHeld("ArrowRight") || input.isHeld("KeyD")) steerDir += 1;
+
+          if (steerDir !== 0) {
+            // Reversing direction triggers a sharper drift response
+            const turningAgainstMomentum = steerDir * this.vx < -40;
+            const accel = turningAgainstMomentum ? this.steerAccel * 1.45 : this.steerAccel;
+            this.vx += steerDir * accel * dt;
+            this.vx = Utils.clamp(this.vx, -this.maxSteerSpeed, this.maxSteerSpeed);
+          } else {
+            // Smoothly damp lateral velocity to zero
+            const drop = this.steerFriction * dt;
+            if (Math.abs(this.vx) <= drop) {
+              this.vx = 0;
+            } else {
+              this.vx -= Math.sign(this.vx) * drop;
+            }
           }
 
-          if (
-            (input.wasPressed("Space") || input.wasPressed("ArrowUp") || input.wasPressed("KeyW")) &&
-            this.boostCooldown <= 0
-          ) {
-            this.boostTimer = 0.35;
-            this.boostCooldown = 1.1;
+          this.x += this.vx * dt;
+
+          // Enforce playable track boundaries
+          const minX = TRACK_CONFIG.roadLeft + this.width / 2 + 6;
+          const maxX = TRACK_CONFIG.roadRight - this.width / 2 - 6;
+          if (this.x <= minX) {
+            this.x = minX;
+            if (this.vx < 0) this.vx = 0;
+          } else if (this.x >= maxX) {
+            this.x = maxX;
+            if (this.vx > 0) this.vx = 0;
           }
 
-          this.targetX = Utils.getLaneCenterX(this.lane);
-          const prevX = this.x;
-          this.x = Utils.lerp(this.x, this.targetX, Math.min(1, dt * 16));
-          this.tilt = Utils.clamp((this.x - prevX) * 0.04, -0.25, 0.25);
+          // 2. Acceleration, deceleration & boost
+          if (input.wasPressed("Space") && this.boostCooldown <= 0) {
+            this.boostTimer = 0.45;
+            this.boostCooldown = 1.15;
+          }
+
+          const accelHeld = input.isHeld("ArrowUp") || input.isHeld("KeyW");
+          const brakeHeld = input.isHeld("ArrowDown") || input.isHeld("KeyS");
+          this.isBraking = brakeHeld && !this.isBoosting();
+
+          let targetSpeed = 1.0;
+          if (this.isBoosting()) {
+            targetSpeed = this.boostSpeedFactor;
+          } else if (accelHeld) {
+            targetSpeed = this.maxSpeedFactor;
+          } else if (brakeHeld) {
+            targetSpeed = this.minSpeedFactor;
+          }
+
+          const speedLerpRate = targetSpeed > this.speedFactor ? 4.5 : 3.2;
+          this.speedFactor = Utils.lerp(this.speedFactor, targetSpeed, Math.min(1, dt * speedLerpRate));
+
+          // Subtle vertical pitch based on current speed
+          const targetY = this.baseY - (this.speedFactor - 1.0) * 52;
+          this.y = Utils.clamp(
+            Utils.lerp(this.y, targetY, Math.min(1, dt * 6)),
+            this.baseY - 36,
+            this.baseY + 24
+          );
+
+          // 3. Drifting & steering visual angles
+          const speedRatio = this.vx / this.maxSteerSpeed;
+          this.isDrifting = Math.abs(this.vx) > 155 || (steerDir !== 0 && Math.abs(this.vx) > 95);
+          const targetTilt = speedRatio * (this.isDrifting ? 0.34 : 0.2);
+          this.tilt = Utils.lerp(this.tilt, targetTilt, Math.min(1, dt * 12));
+          this.steerAngle = Utils.lerp(this.steerAngle, steerDir * 0.32, Math.min(1, dt * 14));
+
+          // 4. Update drift tire trails
+          for (const t of this.driftTrails) {
+            t.y += scrollSpeed * dt;
+            t.life -= dt;
+          }
+          this.driftTrails = this.driftTrails.filter((t) => t.life > 0 && t.y < LOGICAL_HEIGHT + 20);
+
+          if (this.isDrifting) {
+            const cos = Math.cos(this.tilt);
+            const sin = Math.sin(this.tilt);
+            const rearY = this.height * 0.34;
+            const wheelOffsetX = this.width * 0.42;
+
+            for (const side of [-1, 1]) {
+              const localX = side * wheelOffsetX;
+              this.driftTrails.push({
+                x: this.x + localX * cos - rearY * sin,
+                y: this.y + localX * sin + rearY * cos,
+                life: 0.28,
+                maxLife: 0.28,
+              });
+            }
+          }
 
           if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
           if (this.boostTimer > 0) this.boostTimer = Math.max(0, this.boostTimer - dt);
@@ -418,6 +509,15 @@
         }
 
         draw(ctx, accentColor, beatPulse) {
+          // Draw drift tire marks behind the car
+          for (const t of this.driftTrails) {
+            ctx.save();
+            ctx.globalAlpha = (t.life / t.maxLife) * 0.55;
+            ctx.fillStyle = "#ff2a85";
+            ctx.fillRect(t.x - 3, t.y - 4, 6, 8);
+            ctx.restore();
+          }
+
           if (this.invulnTimer > 0 && Math.floor(this.invulnTimer * 14) % 2 === 0) {
             return;
           }
@@ -426,46 +526,120 @@
           ctx.translate(this.x, this.y);
           ctx.rotate(this.tilt);
 
-          // Thruster glow
-          const flameLen = (this.isBoosting() ? 34 : 16) + beatPulse * 8;
-          const flameGrad = ctx.createLinearGradient(0, this.height / 2 - 4, 0, this.height / 2 + flameLen);
-          flameGrad.addColorStop(0, "#ffffff");
-          flameGrad.addColorStop(0.4, accentColor);
-          flameGrad.addColorStop(1, "rgba(0, 240, 255, 0)");
-          ctx.fillStyle = flameGrad;
-          ctx.beginPath();
-          ctx.moveTo(-10, this.height / 2 - 4);
-          ctx.lineTo(10, this.height / 2 - 4);
-          ctx.lineTo(0, this.height / 2 + flameLen);
-          ctx.closePath();
-          ctx.fill();
+          // Forward headlight beams (clear visual direction)
+          const beamGrad = ctx.createLinearGradient(0, -this.height / 2, 0, -this.height / 2 - 95);
+          beamGrad.addColorStop(0, "rgba(220, 250, 255, 0.34)");
+          beamGrad.addColorStop(1, "rgba(0, 240, 255, 0)");
+          ctx.fillStyle = beamGrad;
+          for (const lx of [-13, 13]) {
+            ctx.beginPath();
+            ctx.moveTo(lx - 3, -this.height / 2 + 4);
+            ctx.lineTo(lx + 3, -this.height / 2 + 4);
+            ctx.lineTo(lx + 15, -this.height / 2 - 95);
+            ctx.lineTo(lx - 15, -this.height / 2 - 95);
+            ctx.closePath();
+            ctx.fill();
+          }
 
-          // Car chassis
+          // Twin rear thruster flames
+          const flameLen =
+            (this.isBoosting() ? 38 : this.speedFactor > 1.08 ? 26 : this.isBraking ? 6 : 15) +
+            beatPulse * 7;
+          for (const ex of [-10, 10]) {
+            const flameGrad = ctx.createLinearGradient(ex, this.height / 2 - 2, ex, this.height / 2 + flameLen);
+            flameGrad.addColorStop(0, "#ffffff");
+            flameGrad.addColorStop(0.45, this.isBoosting() ? "#ffbe0b" : accentColor);
+            flameGrad.addColorStop(1, "rgba(0, 240, 255, 0)");
+            ctx.fillStyle = flameGrad;
+            ctx.beginPath();
+            ctx.moveTo(ex - 5, this.height / 2 - 2);
+            ctx.lineTo(ex + 5, this.height / 2 - 2);
+            ctx.lineTo(ex, this.height / 2 + flameLen);
+            ctx.closePath();
+            ctx.fill();
+          }
+
+          // Four racing tires (front tires turn with steerAngle)
+          const wheelPositions = [
+            { x: -this.width / 2 - 2, y: -this.height * 0.24, front: true },
+            { x: this.width / 2 + 2, y: -this.height * 0.24, front: true },
+            { x: -this.width / 2 - 2, y: this.height * 0.26, front: false },
+            { x: this.width / 2 + 2, y: this.height * 0.26, front: false },
+          ];
+          for (const w of wheelPositions) {
+            ctx.save();
+            ctx.translate(w.x, w.y);
+            if (w.front) ctx.rotate(this.steerAngle);
+            ctx.fillStyle = "#1d2238";
+            ctx.strokeStyle = this.isDrifting && !w.front ? "#ff2a85" : "#4b5680";
+            ctx.lineWidth = 1.5;
+            Utils.drawRoundedRect(ctx, -4, -9, 8, 18, 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+          }
+
+          // Aerodynamic tapered racing chassis
           ctx.shadowColor = this.isBoosting() ? "#ffbe0b" : accentColor;
-          ctx.shadowBlur = this.isBoosting() ? 22 : 14;
-          ctx.fillStyle = "#12152b";
+          ctx.shadowBlur = this.isBoosting() ? 24 : 15;
+          const bodyGrad = ctx.createLinearGradient(0, -this.height / 2, 0, this.height / 2);
+          bodyGrad.addColorStop(0, "#1c254f");
+          bodyGrad.addColorStop(0.55, "#111633");
+          bodyGrad.addColorStop(1, "#241138");
+          ctx.fillStyle = bodyGrad;
           ctx.strokeStyle = this.isBoosting() ? "#ffbe0b" : accentColor;
           ctx.lineWidth = 2.5;
-          Utils.drawRoundedRect(
-            ctx,
-            -this.width / 2,
-            -this.height / 2,
-            this.width,
-            this.height,
-            10
-          );
+
+          ctx.beginPath();
+          ctx.moveTo(0, -this.height / 2); // sharp front nose
+          ctx.lineTo(this.width * 0.38, -this.height * 0.28);
+          ctx.lineTo(this.width * 0.48, this.height * 0.34);
+          ctx.lineTo(this.width * 0.36, this.height / 2);
+          ctx.lineTo(-this.width * 0.36, this.height / 2);
+          ctx.lineTo(-this.width * 0.48, this.height * 0.34);
+          ctx.lineTo(-this.width * 0.38, -this.height * 0.28);
+          ctx.closePath();
           ctx.fill();
           ctx.stroke();
 
-          // Windshield
+          // Racing livery stripes & forward chevron
           ctx.shadowBlur = 0;
-          ctx.fillStyle = "rgba(0, 240, 255, 0.35)";
-          Utils.drawRoundedRect(ctx, -14, -18, 28, 22, 5);
+          ctx.fillStyle = accentColor;
+          ctx.fillRect(-3, -this.height / 2 + 8, 6, this.height - 16);
+
+          ctx.fillStyle = "#ff2a85";
+          ctx.beginPath();
+          ctx.moveTo(0, -this.height / 2 + 6);
+          ctx.lineTo(10, -this.height * 0.22);
+          ctx.lineTo(0, -this.height * 0.28);
+          ctx.lineTo(-10, -this.height * 0.22);
+          ctx.closePath();
           ctx.fill();
 
-          // Center beat stripe
-          ctx.fillStyle = accentColor;
-          ctx.fillRect(-3, -this.height / 2 + 6, 6, this.height - 12);
+          // Cockpit canopy
+          const glassGrad = ctx.createLinearGradient(0, -18, 0, 12);
+          glassGrad.addColorStop(0, "#7df9ff");
+          glassGrad.addColorStop(1, "#102848");
+          ctx.fillStyle = glassGrad;
+          Utils.drawRoundedRect(ctx, -13, -16, 26, 26, 7);
+          ctx.fill();
+
+          // Rear spoiler wing
+          ctx.fillStyle = "#0e1024";
+          ctx.strokeStyle = "#ff2a85";
+          ctx.lineWidth = 1.8;
+          Utils.drawRoundedRect(ctx, -this.width * 0.5, this.height * 0.35, this.width, 9, 3);
+          ctx.fill();
+          ctx.stroke();
+
+          // Brake lights when decelerating
+          if (this.isBraking) {
+            ctx.shadowColor = "#ff1744";
+            ctx.shadowBlur = 14;
+            ctx.fillStyle = "#ff1744";
+            ctx.fillRect(-16, this.height / 2 - 4, 10, 4);
+            ctx.fillRect(6, this.height / 2 - 4, 10, 4);
+          }
 
           ctx.restore();
         }
@@ -716,8 +890,7 @@
           }
 
           const level = this.currentLevel;
-          const speedMultiplier = this.player.isBoosting() ? 1.45 : 1;
-          const activeSpeed = level.scrollSpeed * speedMultiplier;
+          const activeSpeed = level.scrollSpeed * this.player.speedFactor;
 
           this.elapsedInLevel += dt;
           this.distanceTraveled += activeSpeed * dt;
@@ -731,7 +904,7 @@
             this.onBeat();
           }
 
-          this.player.update(dt, this.input);
+          this.player.update(dt, this.input, activeSpeed);
 
           const playerBox = this.player.getHitbox();
           for (const entity of this.entities) {
@@ -1135,7 +1308,7 @@
             this.drawOverlay(
               ctx,
               "BEAT RACER",
-              "A / D or Left / Right to Steer  •  Space to Boost  •  P to Pause",
+              "WASD / Arrows: Steer, Accelerate & Brake  •  Space: Boost  •  P: Pause",
               "Press ENTER, SPACE, or Click to Start",
               level.primaryColor
             );
