@@ -467,6 +467,7 @@
           durationSeconds: 34,
           targetScore: 800,
           turnIntensity: 8,
+          maxEnergy: 100,
           energyRegenScale: 1.0,
           timingScale: 1.0,
           isGuided: true,
@@ -483,6 +484,7 @@
           durationSeconds: 38,
           targetScore: 2200,
           turnIntensity: 24,
+          maxEnergy: 100,
           energyRegenScale: 0.85,
           timingScale: 0.92,
           isGuided: false,
@@ -502,7 +504,8 @@
           durationSeconds: 44,
           targetScore: 3400,
           turnIntensity: 36,
-          energyRegenScale: 0.75,
+          maxEnergy: 75,
+          energyRegenScale: 0.4,
           timingScale: 0.78,
           isGuided: false,
           primaryColor: "#ffbe0b",
@@ -520,7 +523,7 @@
           this.reset();
         }
 
-        reset() {
+        reset(maxEnergy = 100) {
           this.lane = 1;
           this.x = Utils.getLaneCenterX(this.lane);
           this.baseY = TRACK_CONFIG.playerY;
@@ -552,7 +555,7 @@
           this.shield = this.maxShield;
           this.invulnTimer = 0;
 
-          this.maxEnergy = 100;
+          this.maxEnergy = maxEnergy;
           this.energy = this.maxEnergy;
 
           this.boostTimer = 0;
@@ -917,6 +920,7 @@
             corner: { w: 58, h: 36 },
             hazard: { w: 54, h: 32 },
             switch: { w: 58, h: 38 },
+            recharge: { w: 54, h: 34 },
             gate: { w: 120, h: 24 },
           };
           const dim = dimensions[type] || { w: 54, h: 30 };
@@ -1072,6 +1076,25 @@
               glowColor: "#00f0ff",
               glowBlur: 8,
             });
+          } else if (this.type === "recharge") {
+            // Rhythm Energy Recharge Pad
+            const ringScale = 1 + beatPulse * 0.14;
+            ctx.scale(ringScale, ringScale);
+            ctx.shadowColor = "#39ff14";
+            ctx.shadowBlur = 16;
+            ctx.fillStyle = "rgba(57, 255, 20, 0.2)";
+            ctx.strokeStyle = "#39ff14";
+            ctx.lineWidth = 2.5;
+            Utils.drawRoundedRect(ctx, -this.w / 2, -this.h / 2, this.w, this.h, 8);
+            ctx.fill();
+            ctx.stroke();
+
+            Utils.drawNeonText(ctx, "+ENERGY", 0, 1, {
+              font: "bold 10px 'Segoe UI', sans-serif",
+              color: "#ffffff",
+              glowColor: "#39ff14",
+              glowBlur: 8,
+            });
           } else if (this.type === "gate") {
             // Laser Gate: red/locked until opened by an environmental switch
             const gateColor = this.opened ? "#39ff14" : "#ff1744";
@@ -1194,7 +1217,7 @@
 
         startLevel(index) {
           this.levelIndex = index;
-          this.player.reset();
+          this.player.reset(this.currentLevel.maxEnergy || 100);
           this.entities = [];
           this.particles = [];
           this.elapsedInLevel = 0;
@@ -1353,6 +1376,9 @@
               const switchLane = step16 < 8 ? 0 : 3;
               gemLane = switchLane === 0 ? 2 : 1;
               this.entities.push(new TrackEntity("switch", switchLane, TRACK_CONFIG.horizonY - 20));
+            } else if (level.id === 3 && beatNum % 10 === 4) {
+              // Level 3: Rhythm-gated energy recharge pad
+              this.entities.push(new TrackEntity("recharge", gemLane, TRACK_CONFIG.horizonY - 20));
             } else if (beatNum % switchInterval === 5) {
               // Laser gate across middle lanes (opened by activating the switch)
               const gateEntity = new TrackEntity("gate", 1, TRACK_CONFIG.horizonY - 20);
@@ -1502,6 +1528,10 @@
               const result = this.beatSystem.evaluateAction();
               if (result.onBeat) {
                 this.player.consumeEnergy(accelCost);
+                if (result.quality === "PERFECT") {
+                  // Precision timing refunds 8 energy
+                  this.player.restoreEnergy(8);
+                }
                 this.player.triggerBeatBoost();
                 const earned = this.registerSuccess(result.bonus, result.quality);
                 this.audio.playCollect(this.combo);
@@ -1564,13 +1594,15 @@
               const exitResult = this.beatSystem.evaluateAction();
               if (exitResult.onBeat) {
                 this.player.triggerBeatBoost();
+                const energyGain = exitResult.quality === "PERFECT" ? 22 : 14;
+                this.player.restoreEnergy(energyGain);
                 const exitBonus = this.registerSuccess(
                   exitResult.quality === "PERFECT" ? 200 : 120,
                   exitResult.quality
                 );
                 this.audio.playCollect(this.combo);
                 this.spawnParticles(this.player.x, this.player.y, "#39ff14", 16);
-                this.showFeedback(`DRIFT BOOST! +${exitBonus}`, "#39ff14");
+                this.showFeedback(`DRIFT BOOST! +${exitBonus} (+${energyGain} EN)`, "#39ff14");
               } else if (exitResult.quality === "MISSED") {
                 this.breakCombo(false);
                 this.audio.playMiss();
@@ -1602,16 +1634,34 @@
 
                 if (timedActionActive) {
                   this.safePathTimer = 3.8;
+                  this.player.restoreEnergy(20);
                   for (const other of this.entities) {
                     if (other.type === "gate") other.opened = true;
                   }
                   const bonus = this.registerSuccess(220, "PERFECT");
                   this.audio.playCollect(this.combo);
                   this.spawnParticles(entity.x, entity.y, "#39ff14", 20);
-                  this.showFeedback(`SWITCH ACTIVE! GATE OPEN +${bonus}`, "#39ff14");
+                  this.showFeedback(`SWITCH ACTIVE! +20 EN +${bonus}`, "#39ff14");
                 } else {
                   this.audio.playMiss();
                   this.showFeedback("NEED BEAT ACTION FOR SWITCH!", "#ffbe0b");
+                }
+              } else if (entity.type === "recharge") {
+                entity.active = false;
+                const timedActionActive =
+                  this.player.isBoosting() ||
+                  this.player.rhythmDriftActive ||
+                  this.beatSystem.isInBeatWindow();
+
+                if (timedActionActive) {
+                  this.player.restoreEnergy(26);
+                  const bonus = this.registerSuccess(120, "GOOD");
+                  this.audio.playCollect(this.combo);
+                  this.spawnParticles(entity.x, entity.y, "#39ff14", 16);
+                  this.showFeedback(`RECHARGED +26 EN! +${bonus}`, "#39ff14");
+                } else {
+                  this.audio.playMiss();
+                  this.showFeedback("HIT BEAT TO CHARGE!", "#ffbe0b");
                 }
               } else if (entity.type === "gate" && entity.opened) {
                 // Safe passage through an opened laser gate
@@ -2004,9 +2054,10 @@
           ctx.fill();
 
           // Energy resource readout & meter bar
+          const energyCur = Math.round(this.player.energy);
           const energyPct = Math.round((this.player.energy / this.player.maxEnergy) * 100);
           const energyColor = energyPct <= 25 ? "#ff2a85" : energyPct <= 50 ? "#ffbe0b" : "#00f0ff";
-          Utils.drawNeonText(ctx, `ENERGY ${energyPct}%`, 28, 116, {
+          Utils.drawNeonText(ctx, `EN ${energyCur}/${this.player.maxEnergy}`, 28, 116, {
             font: "bold 13px 'Segoe UI', sans-serif",
             color: energyColor,
             glowColor: energyColor,
