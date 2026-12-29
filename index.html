@@ -457,6 +457,8 @@
           bpm: 92,
           scrollSpeed: 300,
           durationSeconds: 34,
+          targetScore: 800,
+          turnIntensity: 8,
           isGuided: true,
           primaryColor: "#00f0ff",
           secondaryColor: "#ff2a85",
@@ -469,6 +471,8 @@
           bpm: 120,
           scrollSpeed: 420,
           durationSeconds: 36,
+          targetScore: 1800,
+          turnIntensity: 18,
           isGuided: false,
           primaryColor: "#39ff14",
           secondaryColor: "#00f0ff",
@@ -481,6 +485,8 @@
           bpm: 140,
           scrollSpeed: 500,
           durationSeconds: 42,
+          targetScore: 3000,
+          turnIntensity: 26,
           isGuided: false,
           primaryColor: "#ffbe0b",
           secondaryColor: "#ff006e",
@@ -1020,12 +1026,16 @@
           this.state = GAME_STATES.MENU;
           this.levelIndex = 0;
           this.score = 0;
+          this.levelScore = 0;
+          this.levelPassed = true;
           this.bestScore = 0;
           this.combo = 1;
           this.streak = 0;
           this.maxCombo = 1;
 
           this.elapsedInLevel = 0;
+          this.levelScore = 0;
+          this.levelPassed = true;
           this.distanceTraveled = 0;
           this.totalDistance = LEVELS[0].scrollSpeed * LEVELS[0].durationSeconds;
           this.roadScroll = 0;
@@ -1066,6 +1076,8 @@
           this.entities = [];
           this.particles = [];
           this.elapsedInLevel = 0;
+          this.levelScore = 0;
+          this.levelPassed = true;
           this.distanceTraveled = 0;
           this.totalDistance = this.currentLevel.scrollSpeed * this.currentLevel.durationSeconds;
           this.beatSystem.reset(this.currentLevel.bpm);
@@ -1101,6 +1113,7 @@
 
           const earned = basePoints * this.combo;
           this.score += earned;
+          this.levelScore += earned;
           this.bestScore = Math.max(this.bestScore, this.score);
           return earned;
         }
@@ -1147,6 +1160,7 @@
             this.player.driftBeats += 1;
             const driftBonus = 50 * this.combo;
             this.score += driftBonus;
+            this.levelScore += driftBonus;
             this.bestScore = Math.max(this.bestScore, this.score);
             this.spawnParticles(this.player.x - 16, this.player.y + 28, "#ff2a85", 6);
             this.spawnParticles(this.player.x + 16, this.player.y + 28, "#00f0ff", 6);
@@ -1264,7 +1278,9 @@
 
           if (this.state === GAME_STATES.LEVEL_COMPLETE) {
             if (confirmPressed) {
-              if (this.levelIndex + 1 < LEVELS.length) {
+              if (!this.levelPassed) {
+                this.startLevel(this.levelIndex);
+              } else if (this.levelIndex + 1 < LEVELS.length) {
                 this.startLevel(this.levelIndex + 1);
               } else {
                 this.state = GAME_STATES.MENU;
@@ -1397,6 +1413,7 @@
                 this.breakCombo(true);
                 const scorePenalty = Math.min(this.score, 150);
                 this.score -= scorePenalty;
+                this.levelScore = Math.max(0, this.levelScore - scorePenalty);
                 this.shakeTimer = 0.28;
                 this.audio.playHit();
                 this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 20);
@@ -1417,6 +1434,7 @@
           this.particles = this.particles.filter((p) => p.life > 0);
 
           if (this.distanceTraveled >= this.totalDistance) {
+            this.levelPassed = this.levelScore >= level.targetScore;
             this.state = GAME_STATES.LEVEL_COMPLETE;
           }
         }
@@ -1663,7 +1681,23 @@
           }
           ctx.restore();
 
-          // 9. Clear Starting Point & Finishing Line
+          // 9. Simple Track Turns & Turn Indicator
+          const turnWave = Math.sin(this.distanceTraveled * 0.0022);
+          const turnStrength = level.turnIntensity * turnWave;
+          if (Math.abs(turnStrength) > 9 && this.state === GAME_STATES.PLAYING) {
+            const turnDir = turnStrength > 0 ? "RIGHT ▶" : "◀ LEFT";
+            ctx.save();
+            ctx.globalAlpha = 0.45 + this.beatPulse * 0.35;
+            Utils.drawNeonText(ctx, `CURVE ${turnDir}`, LOGICAL_WIDTH / 2, TRACK_CONFIG.horizonY + 26, {
+              font: "bold 14px 'Segoe UI', sans-serif",
+              color: "#ffbe0b",
+              glowColor: "#ffbe0b",
+              glowBlur: 10,
+            });
+            ctx.restore();
+          }
+
+          // 10. Clear Starting Point & Finishing Line
           const startLineY = TRACK_CONFIG.playerY - 58 + this.distanceTraveled;
           this.drawCheckeredLine(ctx, startLineY, "START", level.primaryColor);
 
@@ -1685,16 +1719,29 @@
             ctx.restore();
           };
 
-          // 1. Top-Left Panel: Score, Combo, Speed & Drift status
-          const leftPanelH = this.player.rhythmDriftActive ? 114 : 92;
+          // 1. Top-Left Panel: Score, Goal, Combo, Speed & Drift status
+          const leftPanelH = this.player.rhythmDriftActive ? 132 : 110;
           drawHudPanel(16, 12, 186, leftPanelH, level.primaryColor);
 
-          Utils.drawNeonText(ctx, `SCORE ${this.score}`, 28, 32, {
+          Utils.drawNeonText(ctx, `SCORE ${this.score}`, 28, 30, {
             font: "bold 20px 'Segoe UI', sans-serif",
             align: "left",
             glowColor: level.primaryColor,
           });
-          Utils.drawNeonText(ctx, `COMBO x${this.combo}`, 28, 56, {
+          const goalMet = this.levelScore >= level.targetScore;
+          Utils.drawNeonText(
+            ctx,
+            `GOAL ${this.levelScore}/${level.targetScore}`,
+            28,
+            50,
+            {
+              font: "bold 12px 'Segoe UI', sans-serif",
+              color: goalMet ? "#39ff14" : "#d4dcff",
+              glowColor: goalMet ? "#39ff14" : level.primaryColor,
+              align: "left",
+            }
+          );
+          Utils.drawNeonText(ctx, `COMBO x${this.combo}`, 28, 72, {
             font: "bold 15px 'Segoe UI', sans-serif",
             color: "#ffbe0b",
             glowColor: "#ffbe0b",
@@ -1708,7 +1755,7 @@
               : this.player.isBoosting()
                 ? "#39ff14"
                 : "#a8b8ff";
-          Utils.drawNeonText(ctx, `SPEED ${speedPct}%`, 28, 80, {
+          Utils.drawNeonText(ctx, `SPEED ${speedPct}%`, 28, 94, {
             font: "bold 13px 'Segoe UI', sans-serif",
             color: speedColor,
             glowColor: speedColor,
@@ -1718,10 +1765,10 @@
           // Compact speed meter bar next to SPEED text
           const speedNorm = Utils.clamp((this.player.speedFactor - 0.5) / 1.1, 0, 1);
           ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
-          Utils.drawRoundedRect(ctx, 118, 75, 70, 8, 4);
+          Utils.drawRoundedRect(ctx, 118, 89, 70, 8, 4);
           ctx.fill();
           ctx.fillStyle = speedColor;
-          Utils.drawRoundedRect(ctx, 118, 75, 70 * speedNorm, 8, 4);
+          Utils.drawRoundedRect(ctx, 118, 89, 70 * speedNorm, 8, 4);
           ctx.fill();
 
           if (this.player.rhythmDriftActive) {
@@ -1729,7 +1776,7 @@
               ctx,
               `DRIFTING (${this.player.driftBeats} BEATS)`,
               28,
-              104,
+              118,
               {
                 font: "bold 13px 'Segoe UI', sans-serif",
                 color: "#ff2a85",
@@ -2184,16 +2231,26 @@
               level.primaryColor
             );
           } else if (this.state === GAME_STATES.LEVEL_COMPLETE) {
-            const isFinal = this.levelIndex + 1 >= LEVELS.length;
-            this.drawOverlay(
-              ctx,
-              isFinal ? "ALL LEVELS CLEAR!" : `LEVEL ${level.id} COMPLETE`,
-              `Score: ${this.score}  •  Max Combo: x${this.maxCombo}  •  Best: ${this.bestScore}`,
-              isFinal
-                ? "Press ENTER or Click for Menu  •  R to Restart"
-                : "Press ENTER, SPACE, or Click for Next Level",
-              "#39ff14"
-            );
+            if (!this.levelPassed) {
+              this.drawOverlay(
+                ctx,
+                "TARGET MISSED!",
+                `Level Score: ${this.levelScore} / ${level.targetScore} Required`,
+                "Press ENTER, SPACE, or Click to Retry Level",
+                "#ff2a85"
+              );
+            } else {
+              const isFinal = this.levelIndex + 1 >= LEVELS.length;
+              this.drawOverlay(
+                ctx,
+                isFinal ? "ALL LEVELS CLEAR!" : `LEVEL ${level.id} COMPLETE`,
+                `Level Score: ${this.levelScore} (Goal ${level.targetScore})  •  Total: ${this.score}`,
+                isFinal
+                  ? "Press ENTER or Click for Menu  •  R to Restart"
+                  : "Press ENTER, SPACE, or Click for Next Level",
+                "#39ff14"
+              );
+            }
           } else if (this.state === GAME_STATES.GAME_OVER) {
             this.drawOverlay(
               ctx,
