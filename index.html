@@ -347,8 +347,9 @@
           this.reset(bpm);
         }
 
-        reset(bpm) {
+        reset(bpm, timingScale = 1.0) {
           this.bpm = bpm;
+          this.timingScale = timingScale;
           this.beatInterval = 60 / bpm;
           this.timer = 0;
           this.beatPhase = 0; // 0..1 within current beat
@@ -359,6 +360,13 @@
           this.timingStats = { PERFECT: 0, GOOD: 0, MISSED: 0 };
           this.lastJudgment = null;
           this.disruptionTimer = 0;
+        }
+
+        setTempo(bpm) {
+          if (this.bpm === bpm) return;
+          this.bpm = bpm;
+          this.beatInterval = 60 / bpm;
+          this.timer = Math.min(this.timer, this.beatInterval * 0.95);
         }
 
         triggerDisruption(duration = 0.9) {
@@ -375,7 +383,7 @@
 
         isInBeatWindow() {
           const distToBeat = Math.min(this.beatPhase, 1 - this.beatPhase) * this.beatInterval;
-          return distToBeat <= TIMING_WINDOWS.GOOD;
+          return distToBeat <= TIMING_WINDOWS.GOOD * this.timingScale;
         }
 
         update(dt, onBeatCallback) {
@@ -423,12 +431,12 @@
           let onBeat = false;
           let bonus = 0;
 
-          if (distSeconds <= TIMING_WINDOWS.PERFECT) {
+          if (distSeconds <= TIMING_WINDOWS.PERFECT * this.timingScale) {
             quality = "PERFECT";
             onBeat = true;
             bonus = 150;
             this.lastActionBeat = nearestBeat;
-          } else if (distSeconds <= TIMING_WINDOWS.GOOD) {
+          } else if (distSeconds <= TIMING_WINDOWS.GOOD * this.timingScale) {
             quality = "GOOD";
             onBeat = true;
             bonus = 75;
@@ -460,6 +468,7 @@
           targetScore: 800,
           turnIntensity: 8,
           energyRegenScale: 1.0,
+          timingScale: 1.0,
           isGuided: true,
           primaryColor: "#00f0ff",
           secondaryColor: "#ff2a85",
@@ -475,6 +484,7 @@
           targetScore: 2200,
           turnIntensity: 24,
           energyRegenScale: 0.85,
+          timingScale: 0.92,
           isGuided: false,
           primaryColor: "#39ff14",
           secondaryColor: "#00f0ff",
@@ -484,12 +494,16 @@
         {
           id: 3,
           name: "Hyperdrive",
-          bpm: 142,
-          scrollSpeed: 500,
-          durationSeconds: 42,
-          targetScore: 3200,
-          turnIntensity: 28,
+          bpm: 154,
+          slowBpm: 104,
+          fastBpm: 156,
+          hasTempoShifts: true,
+          scrollSpeed: 510,
+          durationSeconds: 44,
+          targetScore: 3400,
+          turnIntensity: 36,
           energyRegenScale: 0.75,
+          timingScale: 0.78,
           isGuided: false,
           primaryColor: "#ffbe0b",
           secondaryColor: "#ff006e",
@@ -1188,7 +1202,10 @@
           this.levelPassed = true;
           this.distanceTraveled = 0;
           this.totalDistance = this.currentLevel.scrollSpeed * this.currentLevel.durationSeconds;
-          this.beatSystem.reset(this.currentLevel.bpm);
+          this.beatSystem.reset(
+            this.currentLevel.hasTempoShifts ? this.currentLevel.fastBpm : this.currentLevel.bpm,
+            this.currentLevel.timingScale || 1.0
+          );
           this.beatSystem.beatPulse = 1;
           this.feedbackTimer = 0;
           this.safePathTimer = 0;
@@ -1264,6 +1281,17 @@
           const level = this.currentLevel;
           this.audio.playBeatKick(beatNum % 4 === 1);
 
+          // Level 3: Alternating fast & slow beat patterns every 8 beats
+          if (level.hasTempoShifts && beatNum > 1 && (beatNum - 1) % 8 === 0) {
+            const isFastPhase = Math.floor((beatNum - 1) / 8) % 2 === 0;
+            const nextBpm = isFastPhase ? level.fastBpm : level.slowBpm;
+            this.beatSystem.setTempo(nextBpm);
+            this.showFeedback(
+              isFastPhase ? `FAST BEAT! ${nextBpm} BPM` : `SLOW GROOVE! ${nextBpm} BPM`,
+              isFastPhase ? "#ff006e" : "#00f0ff"
+            );
+          }
+
           // Maintain active rhythm drift across beats
           if (this.player.rhythmDriftActive) {
             this.player.driftBeats += 1;
@@ -1319,12 +1347,13 @@
             const chicanePattern = [0, 1, 2, 3, 3, 2, 1, 0, 1, 3, 2, 0, 1, 2, 3, 1];
             gemLane = (chicanePattern[step16] + level.id - 2) % TRACK_CONFIG.laneCount;
 
-            if (beatNum % 8 === 2) {
+            const switchInterval = level.id === 3 ? 6 : 8;
+            if (beatNum % switchInterval === 2) {
               // Route choice: outer-lane switch vs opposite-side gem
               const switchLane = step16 < 8 ? 0 : 3;
               gemLane = switchLane === 0 ? 2 : 1;
               this.entities.push(new TrackEntity("switch", switchLane, TRACK_CONFIG.horizonY - 20));
-            } else if (beatNum % 8 === 5) {
+            } else if (beatNum % switchInterval === 5) {
               // Laser gate across middle lanes (opened by activating the switch)
               const gateEntity = new TrackEntity("gate", 1, TRACK_CONFIG.horizonY - 20);
               gateEntity.x = LOGICAL_WIDTH / 2;
@@ -1341,6 +1370,14 @@
                 obstacleLane = candidate;
                 const obstacleTypes = ["corner", "barrier", "hazard"];
                 obstacleType = obstacleTypes[(beatNum + level.id) % obstacleTypes.length];
+              }
+
+              // Level 3: Extra obstacle on accented beats to tighten racing lines
+              if (level.id === 3 && beatNum % 4 === 0) {
+                const extraLane = (gemLane + 2) % TRACK_CONFIG.laneCount;
+                if (extraLane !== obstacleLane) {
+                  this.entities.push(new TrackEntity("corner", extraLane, TRACK_CONFIG.horizonY - 20));
+                }
               }
             }
           }
@@ -2003,7 +2040,7 @@
 
           Utils.drawNeonText(
             ctx,
-            `LVL ${level.id}: ${level.name.toUpperCase()}  •  ${level.bpm} BPM`,
+            `LVL ${level.id}: ${level.name.toUpperCase()}  •  ${this.beatSystem.bpm} BPM`,
             LOGICAL_WIDTH / 2,
             27,
             {
@@ -2107,8 +2144,10 @@
           const inWindow = this.beatSystem.isInBeatWindow();
           const phase = this.beatSystem.beatPhase; // 0..1
           const markerOffset = (1 - phase) * syncHalfW;
-          const goodZoneHalfW = (TIMING_WINDOWS.GOOD / this.beatSystem.beatInterval) * syncHalfW;
-          const perfectZoneHalfW = (TIMING_WINDOWS.PERFECT / this.beatSystem.beatInterval) * syncHalfW;
+          const goodZoneHalfW =
+            ((TIMING_WINDOWS.GOOD * this.beatSystem.timingScale) / this.beatSystem.beatInterval) * syncHalfW;
+          const perfectZoneHalfW =
+            ((TIMING_WINDOWS.PERFECT * this.beatSystem.timingScale) / this.beatSystem.beatInterval) * syncHalfW;
 
           ctx.save();
           // Bar track
