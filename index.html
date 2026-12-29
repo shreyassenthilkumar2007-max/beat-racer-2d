@@ -351,6 +351,15 @@
 
           this.timingStats = { PERFECT: 0, GOOD: 0, MISSED: 0 };
           this.lastJudgment = null;
+          this.disruptionTimer = 0;
+        }
+
+        triggerDisruption(duration = 0.9) {
+          this.disruptionTimer = duration;
+        }
+
+        isDisrupted() {
+          return this.disruptionTimer > 0;
         }
 
         get measureBeat() {
@@ -364,6 +373,9 @@
 
         update(dt, onBeatCallback) {
           this.beatPulse = Math.max(0, this.beatPulse - dt * 4.2);
+          if (this.disruptionTimer > 0) {
+            this.disruptionTimer = Math.max(0, this.disruptionTimer - dt);
+          }
           if (this.lastJudgment && this.lastJudgment.timer > 0) {
             this.lastJudgment.timer = Math.max(0, this.lastJudgment.timer - dt);
           }
@@ -383,6 +395,10 @@
         }
 
         evaluateAction() {
+          if (this.isDisrupted()) {
+            return { onBeat: false, quality: "DISRUPTED", offsetMs: 0, bonus: 0 };
+          }
+
           const isLate = this.beatPhase <= 0.5;
           const nearestBeat = isLate ? this.beatCount : this.beatCount + 1;
           const signedSeconds = isLate
@@ -650,6 +666,13 @@
           this.speedFactor = Math.min(this.speedFactor, 0.72);
         }
 
+        triggerCollisionPenalty() {
+          this.boostTimer = 0;
+          this.stopRhythmDrift();
+          this.stumbleTimer = 0.75;
+          this.speedFactor = 0.55;
+        }
+
         isBoosting() {
           return this.boostTimer > 0;
         }
@@ -829,12 +852,20 @@
       // =========================================================================
       class TrackEntity {
         constructor(type, lane, y) {
-          this.type = type; // "gem" | "obstacle"
+          this.type = type; // "gem" | "barrier" | "corner" | "hazard"
           this.lane = lane;
           this.x = Utils.getLaneCenterX(lane);
           this.y = y;
-          this.w = type === "gem" ? 28 : 54;
-          this.h = type === "gem" ? 28 : 30;
+
+          const dimensions = {
+            gem: { w: 28, h: 28 },
+            barrier: { w: 66, h: 26 },
+            corner: { w: 58, h: 36 },
+            hazard: { w: 54, h: 32 },
+          };
+          const dim = dimensions[type] || { w: 54, h: 30 };
+          this.w = dim.w;
+          this.h = dim.h;
           this.active = true;
         }
 
@@ -846,11 +877,12 @@
         }
 
         getHitbox() {
+          const pad = this.type === "gem" ? 0 : 4;
           return {
-            x: this.x - this.w / 2,
-            y: this.y - this.h / 2,
-            w: this.w,
-            h: this.h,
+            x: this.x - this.w / 2 + pad,
+            y: this.y - this.h / 2 + pad,
+            w: this.w - pad * 2,
+            h: this.h - pad * 2,
           };
         }
 
@@ -868,20 +900,73 @@
             ctx.fillRect(-11, -11, 22, 22);
             ctx.fillStyle = "#ffffff";
             ctx.fillRect(-5, -5, 10, 10);
-          } else {
+          } else if (this.type === "barrier") {
+            // Road Barrier: wide striped barricade with flashing end beacons
             ctx.shadowColor = level.secondaryColor;
             ctx.shadowBlur = 12;
             ctx.fillStyle = "#2b0d21";
             ctx.strokeStyle = level.secondaryColor;
             ctx.lineWidth = 2.5;
-            Utils.drawRoundedRect(ctx, -this.w / 2, -this.h / 2, this.w, this.h, 6);
+            Utils.drawRoundedRect(ctx, -this.w / 2, -this.h / 2, this.w, this.h, 5);
             ctx.fill();
             ctx.stroke();
 
-            // Hazard stripes
             ctx.shadowBlur = 0;
-            ctx.fillStyle = level.secondaryColor;
-            ctx.fillRect(-this.w / 2 + 6, -3, this.w - 12, 6);
+            ctx.fillStyle = "#f4f6ff";
+            for (let sx = -this.w / 2 + 8; sx < this.w / 2 - 10; sx += 16) {
+              ctx.fillRect(sx, -5, 8, 10);
+            }
+            ctx.fillStyle = beatPulse > 0.4 ? "#ffbe0b" : level.secondaryColor;
+            ctx.fillRect(-this.w / 2 + 2, -this.h / 2 + 2, 6, 6);
+            ctx.fillRect(this.w / 2 - 8, -this.h / 2 + 2, 6, 6);
+          } else if (this.type === "corner") {
+            // Corner Chicane: angled kerb block with directional warning chevrons
+            const dir = this.lane < 2 ? 1 : -1;
+            ctx.shadowColor = "#ffbe0b";
+            ctx.shadowBlur = 12;
+            ctx.fillStyle = "#2a1a08";
+            ctx.strokeStyle = "#ffbe0b";
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(-this.w / 2, dir > 0 ? -this.h / 2 : this.h / 2);
+            ctx.lineTo(this.w / 2, dir > 0 ? this.h / 2 : -this.h / 2);
+            ctx.lineTo(this.w / 2, this.h / 2);
+            ctx.lineTo(-this.w / 2, this.h / 2);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.shadowBlur = 0;
+            ctx.strokeStyle = "#ffbe0b";
+            ctx.lineWidth = 2.5;
+            ctx.beginPath();
+            ctx.moveTo(-8 * dir, -6);
+            ctx.lineTo(6 * dir, 2);
+            ctx.lineTo(-8 * dir, 10);
+            ctx.stroke();
+          } else {
+            // Track Hazard: pulsing electric/laser hazard pad
+            const pulseAlpha = 0.65 + beatPulse * 0.35;
+            ctx.shadowColor = "#ff1744";
+            ctx.shadowBlur = 14 + beatPulse * 8;
+            ctx.fillStyle = `rgba(255, 23, 68, ${0.28 * pulseAlpha})`;
+            ctx.strokeStyle = "#ff1744";
+            ctx.lineWidth = 2.5;
+            Utils.drawRoundedRect(ctx, -this.w / 2, -this.h / 2, this.w, this.h, 8);
+            ctx.fill();
+            ctx.stroke();
+
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = "#ffbe0b";
+            ctx.beginPath();
+            ctx.moveTo(4, -10);
+            ctx.lineTo(-6, 1);
+            ctx.lineTo(1, 1);
+            ctx.lineTo(-4, 10);
+            ctx.lineTo(7, -1);
+            ctx.lineTo(0, -1);
+            ctx.closePath();
+            ctx.fill();
           }
 
           ctx.restore();
@@ -943,6 +1028,7 @@
           this.feedbackText = "";
           this.feedbackColor = "#00f0ff";
           this.feedbackTimer = 0;
+          this.shakeTimer = 0;
 
           this.stars = Array.from({ length: 36 }, () => ({
             x: Utils.randRange(0, LOGICAL_WIDTH),
@@ -1061,7 +1147,9 @@
           }
 
           if (obstacleLane !== -1) {
-            this.entities.push(new TrackEntity("obstacle", obstacleLane, TRACK_CONFIG.horizonY - 20));
+            const obstacleTypes = ["barrier", "corner", "hazard"];
+            const obstacleType = obstacleTypes[(beatNum + level.id) % obstacleTypes.length];
+            this.entities.push(new TrackEntity(obstacleType, obstacleLane, TRACK_CONFIG.horizonY - 20));
           }
           this.entities.push(new TrackEntity("gem", gemLane, TRACK_CONFIG.horizonY - 20));
         }
@@ -1129,6 +1217,9 @@
           this.roadScroll = (this.roadScroll + activeSpeed * dt) % 60;
           if (this.feedbackTimer > 0) {
             this.feedbackTimer = Math.max(0, this.feedbackTimer - dt);
+          }
+          if (this.shakeTimer > 0) {
+            this.shakeTimer = Math.max(0, this.shakeTimer - dt);
           }
 
           this.beatSystem.update(dt, (beatNum) => this.onBeat(beatNum));
@@ -1224,10 +1315,15 @@
                 this.audio.playCollect(this.combo);
                 this.spawnParticles(entity.x, entity.y, level.primaryColor, 12);
               } else if (this.player.takeHit()) {
+                this.player.triggerCollisionPenalty();
+                this.beatSystem.triggerDisruption(0.95);
                 this.breakCombo(true);
+                const scorePenalty = Math.min(this.score, 150);
+                this.score -= scorePenalty;
+                this.shakeTimer = 0.28;
                 this.audio.playHit();
-                this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 18);
-                this.showFeedback("COMBO BROKEN!", "#ff2a85");
+                this.spawnParticles(this.player.x, this.player.y, level.secondaryColor, 20);
+                this.showFeedback(`HIT! -${scorePenalty} & DISRUPTED`, "#ff1744");
                 if (this.player.shield <= 0) {
                   this.state = GAME_STATES.GAME_OVER;
                   return;
@@ -1645,30 +1741,45 @@
           ctx.restore();
 
           // HUD Timing Judgment Badge & Accuracy Tally
-          const judgment = this.beatSystem.lastJudgment;
-          if (judgment && judgment.timer > 0) {
-            const jColor =
-              judgment.grade === "PERFECT"
-                ? "#39ff14"
-                : judgment.grade === "GOOD"
-                  ? "#ffbe0b"
-                  : "#ff2a85";
-            const sign = judgment.offsetMs >= 0 ? "+" : "";
-            ctx.save();
-            ctx.globalAlpha = Utils.clamp(judgment.timer / 0.35, 0, 1);
+          if (this.beatSystem.isDisrupted()) {
             Utils.drawNeonText(
               ctx,
-              `${judgment.grade} (${sign}${judgment.offsetMs}ms)`,
+              "RHYTHM DISRUPTED!",
               LOGICAL_WIDTH / 2,
               syncY - 24,
               {
                 font: "bold 14px 'Segoe UI', sans-serif",
-                color: jColor,
-                glowColor: jColor,
-                glowBlur: 10,
+                color: "#ff1744",
+                glowColor: "#ff1744",
+                glowBlur: 12,
               }
             );
-            ctx.restore();
+          } else {
+            const judgment = this.beatSystem.lastJudgment;
+            if (judgment && judgment.timer > 0) {
+              const jColor =
+                judgment.grade === "PERFECT"
+                  ? "#39ff14"
+                  : judgment.grade === "GOOD"
+                    ? "#ffbe0b"
+                    : "#ff2a85";
+              const sign = judgment.offsetMs >= 0 ? "+" : "";
+              ctx.save();
+              ctx.globalAlpha = Utils.clamp(judgment.timer / 0.35, 0, 1);
+              Utils.drawNeonText(
+                ctx,
+                `${judgment.grade} (${sign}${judgment.offsetMs}ms)`,
+                LOGICAL_WIDTH / 2,
+                syncY - 24,
+                {
+                  font: "bold 14px 'Segoe UI', sans-serif",
+                  color: jColor,
+                  glowColor: jColor,
+                  glowBlur: 10,
+                }
+              );
+              ctx.restore();
+            }
           }
 
           const stats = this.beatSystem.timingStats;
@@ -1733,6 +1844,11 @@
           const level = this.currentLevel;
 
           ctx.clearRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+          ctx.save();
+          if (this.shakeTimer > 0) {
+            const mag = (this.shakeTimer / 0.28) * 7;
+            ctx.translate(Utils.randRange(-mag, mag), Utils.randRange(-mag, mag));
+          }
           this.drawBackgroundAndTrack(ctx, level);
 
           for (const entity of this.entities) {
@@ -1760,6 +1876,7 @@
           if (this.state !== GAME_STATES.MENU) {
             this.drawHUD(ctx, level);
           }
+          ctx.restore();
 
           if (this.state === GAME_STATES.MENU) {
             this.drawOverlay(
