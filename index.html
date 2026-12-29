@@ -108,6 +108,13 @@
           );
         },
 
+        formatTime(seconds) {
+          const s = Math.max(0, Math.ceil(seconds));
+          const mins = Math.floor(s / 60);
+          const secs = s % 60;
+          return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+        },
+
         getLaneCenterX(laneIndex) {
           return (
             TRACK_CONFIG.roadLeft +
@@ -1595,35 +1602,66 @@
         }
 
         drawHUD(ctx, level) {
-          // Top-left score & combo
-          Utils.drawNeonText(ctx, `SCORE ${this.score}`, 28, 34, {
-            font: "bold 22px 'Segoe UI', sans-serif",
+          const drawHudPanel = (x, y, w, h, borderColor) => {
+            ctx.save();
+            ctx.fillStyle = "rgba(8, 10, 24, 0.72)";
+            ctx.strokeStyle = borderColor;
+            ctx.globalAlpha = 0.92;
+            ctx.lineWidth = 1.5;
+            Utils.drawRoundedRect(ctx, x, y, w, h, 10);
+            ctx.fill();
+            ctx.globalAlpha = 0.35;
+            ctx.stroke();
+            ctx.restore();
+          };
+
+          // 1. Top-Left Panel: Score, Combo, Speed & Drift status
+          const leftPanelH = this.player.rhythmDriftActive ? 114 : 92;
+          drawHudPanel(16, 12, 186, leftPanelH, level.primaryColor);
+
+          Utils.drawNeonText(ctx, `SCORE ${this.score}`, 28, 32, {
+            font: "bold 20px 'Segoe UI', sans-serif",
             align: "left",
             glowColor: level.primaryColor,
           });
-          Utils.drawNeonText(ctx, `COMBO x${this.combo}`, 28, 64, {
-            font: "bold 16px 'Segoe UI', sans-serif",
+          Utils.drawNeonText(ctx, `COMBO x${this.combo}`, 28, 56, {
+            font: "bold 15px 'Segoe UI', sans-serif",
             color: "#ffbe0b",
             glowColor: "#ffbe0b",
             align: "left",
           });
 
           const speedPct = Math.round(this.player.speedFactor * 100);
-          Utils.drawNeonText(ctx, `SPEED ${speedPct}%`, 28, 88, {
-            font: "bold 14px 'Segoe UI', sans-serif",
-            color: this.player.stumbleTimer > 0 ? "#ff2a85" : this.player.isBoosting() ? "#39ff14" : "#a8b8ff",
-            glowColor: this.player.stumbleTimer > 0 ? "#ff2a85" : level.primaryColor,
+          const speedColor =
+            this.player.stumbleTimer > 0
+              ? "#ff2a85"
+              : this.player.isBoosting()
+                ? "#39ff14"
+                : "#a8b8ff";
+          Utils.drawNeonText(ctx, `SPEED ${speedPct}%`, 28, 80, {
+            font: "bold 13px 'Segoe UI', sans-serif",
+            color: speedColor,
+            glowColor: speedColor,
             align: "left",
           });
+
+          // Compact speed meter bar next to SPEED text
+          const speedNorm = Utils.clamp((this.player.speedFactor - 0.5) / 1.1, 0, 1);
+          ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
+          Utils.drawRoundedRect(ctx, 118, 75, 70, 8, 4);
+          ctx.fill();
+          ctx.fillStyle = speedColor;
+          Utils.drawRoundedRect(ctx, 118, 75, 70 * speedNorm, 8, 4);
+          ctx.fill();
 
           if (this.player.rhythmDriftActive) {
             Utils.drawNeonText(
               ctx,
               `DRIFTING (${this.player.driftBeats} BEATS)`,
               28,
-              112,
+              104,
               {
-                font: "bold 14px 'Segoe UI', sans-serif",
+                font: "bold 13px 'Segoe UI', sans-serif",
                 color: "#ff2a85",
                 glowColor: "#ff2a85",
                 align: "left",
@@ -1631,23 +1669,25 @@
             );
           }
 
-          // Top-center level & progress bar
+          // 2. Top-Center Panel: Current Level, Progress to Finish Line & Beat Pips
+          drawHudPanel(LOGICAL_WIDTH / 2 - 175, 12, 350, 76, level.primaryColor);
+
           Utils.drawNeonText(
             ctx,
-            `LVL ${level.id}: ${level.name.toUpperCase()} (${level.bpm} BPM)`,
+            `LVL ${level.id}: ${level.name.toUpperCase()}  •  ${level.bpm} BPM`,
             LOGICAL_WIDTH / 2,
-            26,
+            27,
             {
-              font: "bold 16px 'Segoe UI', sans-serif",
+              font: "bold 14px 'Segoe UI', sans-serif",
               glowColor: level.primaryColor,
             }
           );
 
           const progress = Utils.clamp(this.distanceTraveled / this.totalDistance, 0, 1);
-          const barW = 260;
+          const barW = 240;
           const barH = 8;
-          const barX = LOGICAL_WIDTH / 2 - barW / 2;
-          const barY = 44;
+          const barX = LOGICAL_WIDTH / 2 - barW / 2 - 14;
+          const barY = 43;
           ctx.fillStyle = "rgba(255, 255, 255, 0.14)";
           Utils.drawRoundedRect(ctx, barX, barY, barW, barH, 4);
           ctx.fill();
@@ -1655,35 +1695,22 @@
           Utils.drawRoundedRect(ctx, barX, barY, barW * progress, barH, 4);
           ctx.fill();
 
-          // Top-right shield & mute status
-          Utils.drawNeonText(ctx, "SHIELD", LOGICAL_WIDTH - 28, 28, {
-            font: "bold 14px 'Segoe UI', sans-serif",
-            align: "right",
-            glowColor: level.secondaryColor,
-          });
+          // Player marker & finish flag on progress bar
+          ctx.fillStyle = "#ffffff";
+          ctx.beginPath();
+          ctx.arc(barX + barW * progress, barY + barH / 2, 5, 0, Math.PI * 2);
+          ctx.fill();
 
-          for (let i = 0; i < this.player.maxShield; i++) {
-            const pipX = LOGICAL_WIDTH - 28 - i * 28 - 20;
-            const pipY = 44;
-            ctx.fillStyle = i < this.player.shield ? level.secondaryColor : "rgba(255,255,255,0.15)";
-            Utils.drawRoundedRect(ctx, pipX, pipY, 20, 10, 3);
-            ctx.fill();
-          }
-
-          ctx.fillStyle = "rgba(255, 255, 255, 0.55)";
-          ctx.font = "12px 'Segoe UI', sans-serif";
-          ctx.textAlign = "right";
-          ctx.fillText(
-            this.audio.muted ? "[M] Sound: OFF" : "[M] Sound: ON",
-            LOGICAL_WIDTH - 28,
-            74
-          );
+          ctx.fillStyle = "#39ff14";
+          ctx.font = "bold 11px 'Segoe UI', sans-serif";
+          ctx.textAlign = "left";
+          ctx.fillText(`${Math.round(progress * 100)}%`, barX + barW + 8, barY + 8);
 
           // 4-Beat Measure Pips (below progress bar)
           const activeBeat = this.beatSystem.measureBeat;
           for (let i = 0; i < 4; i++) {
             const pipX = LOGICAL_WIDTH / 2 - 42 + i * 28;
-            const pipY = 68;
+            const pipY = 70;
             const isCurrent = i === activeBeat;
             const r = isCurrent ? 5 + this.beatPulse * 2.5 : 4;
             ctx.save();
@@ -1701,6 +1728,49 @@
             ctx.fill();
             ctx.restore();
           }
+
+          // 3. Top-Right Panel: Remaining Time, Shield, Sound & Timing Tally
+          drawHudPanel(LOGICAL_WIDTH - 202, 12, 186, 102, level.secondaryColor);
+
+          const remainingSeconds = Math.max(
+            0,
+            (this.totalDistance - this.distanceTraveled) / level.scrollSpeed
+          );
+          Utils.drawNeonText(
+            ctx,
+            `TIME ${Utils.formatTime(remainingSeconds)}`,
+            LOGICAL_WIDTH - 28,
+            30,
+            {
+              font: "bold 16px 'Segoe UI', sans-serif",
+              color: remainingSeconds <= 5 ? "#ff2a85" : "#f4f6ff",
+              glowColor: remainingSeconds <= 5 ? "#ff2a85" : level.primaryColor,
+              align: "right",
+            }
+          );
+
+          Utils.drawNeonText(ctx, "SHIELD", LOGICAL_WIDTH - 122, 52, {
+            font: "bold 12px 'Segoe UI', sans-serif",
+            align: "right",
+            glowColor: level.secondaryColor,
+          });
+
+          for (let i = 0; i < this.player.maxShield; i++) {
+            const pipX = LOGICAL_WIDTH - 28 - i * 28 - 20;
+            const pipY = 47;
+            ctx.fillStyle = i < this.player.shield ? level.secondaryColor : "rgba(255,255,255,0.15)";
+            Utils.drawRoundedRect(ctx, pipX, pipY, 20, 10, 3);
+            ctx.fill();
+          }
+
+          ctx.fillStyle = "rgba(255, 255, 255, 0.6)";
+          ctx.font = "12px 'Segoe UI', sans-serif";
+          ctx.textAlign = "right";
+          ctx.fillText(
+            this.audio.muted ? "[M] Sound: OFF" : "[M] Sound: ON",
+            LOGICAL_WIDTH - 28,
+            78
+          );
 
           // Bottom-center Converging Beat Sync Bar (with Perfect & Good timing zones)
           const syncY = LOGICAL_HEIGHT - 22;
@@ -1789,7 +1859,7 @@
           ctx.fillText(
             `P:${stats.PERFECT}  G:${stats.GOOD}  M:${stats.MISSED}`,
             LOGICAL_WIDTH - 28,
-            92
+            98
           );
 
           // Floating Beat Feedback text near player ("PERFECT!", "GOOD!", "MISSED!")
