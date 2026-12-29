@@ -470,6 +470,7 @@
 
           this.boostTimer = 0;
           this.boostCooldown = 0;
+          this.stumbleTimer = 0;
         }
 
         update(dt, input, scrollSpeed = 360) {
@@ -507,13 +508,15 @@
             if (this.vx > 0) this.vx = 0;
           }
 
-          // 2. Acceleration, deceleration (boost is synchronized via BeatSystem)
+          // 2. Acceleration, deceleration & beat-timed speed modifiers
           const accelHeld = input.isHeld("ArrowUp") || input.isHeld("KeyW");
           const brakeHeld = input.isHeld("ArrowDown") || input.isHeld("KeyS");
           this.isBraking = brakeHeld && !this.isBoosting();
 
           let targetSpeed = 1.0;
-          if (this.isBoosting()) {
+          if (this.stumbleTimer > 0) {
+            targetSpeed = this.minSpeedFactor;
+          } else if (this.isBoosting()) {
             targetSpeed = this.boostSpeedFactor;
           } else if (accelHeld) {
             targetSpeed = this.maxSpeedFactor;
@@ -566,10 +569,18 @@
           if (this.invulnTimer > 0) this.invulnTimer = Math.max(0, this.invulnTimer - dt);
           if (this.boostTimer > 0) this.boostTimer = Math.max(0, this.boostTimer - dt);
           if (this.boostCooldown > 0) this.boostCooldown = Math.max(0, this.boostCooldown - dt);
+          if (this.stumbleTimer > 0) this.stumbleTimer = Math.max(0, this.stumbleTimer - dt);
         }
 
         triggerBeatBoost() {
-          this.boostTimer = 0.48;
+          this.stumbleTimer = 0;
+          this.boostTimer = 0.55;
+        }
+
+        triggerOffBeatPenalty() {
+          this.boostTimer = 0;
+          this.stumbleTimer = 0.55;
+          this.speedFactor = Math.min(this.speedFactor, 0.72);
         }
 
         isBoosting() {
@@ -1003,8 +1014,13 @@
 
           this.beatSystem.update(dt, (beatNum) => this.onBeat(beatNum));
 
-          // Beat-synchronized boost action (Space): only activates on-beat
-          if (this.input.wasPressed("Space")) {
+          // Beat-synchronized acceleration (W / ArrowUp / Space)
+          const accelPressed =
+            this.input.wasPressed("KeyW") ||
+            this.input.wasPressed("ArrowUp") ||
+            this.input.wasPressed("Space");
+
+          if (accelPressed) {
             const result = this.beatSystem.evaluateAction();
             if (result.onBeat) {
               this.player.triggerBeatBoost();
@@ -1014,13 +1030,15 @@
               this.audio.playCollect(this.combo);
               this.spawnParticles(this.player.x, this.player.y, "#ffbe0b", 16);
               this.showFeedback(
-                `${result.quality}! +${result.bonus * this.combo}`,
+                `${result.quality} ACCEL! +${result.bonus * this.combo}`,
                 result.quality === "PERFECT" ? "#39ff14" : "#ffbe0b"
               );
             } else if (result.quality === "OFF BEAT") {
-              this.combo = 1;
+              this.player.triggerOffBeatPenalty();
+              this.combo = Math.max(1, Math.floor(this.combo / 2));
               this.audio.playMiss();
-              this.showFeedback("OFF BEAT!", "#ff2a85");
+              this.spawnParticles(this.player.x, this.player.y, "#ff2a85", 10);
+              this.showFeedback("OFF BEAT! SLOWED", "#ff2a85");
             }
           }
 
@@ -1327,6 +1345,14 @@
             align: "left",
           });
 
+          const speedPct = Math.round(this.player.speedFactor * 100);
+          Utils.drawNeonText(ctx, `SPEED ${speedPct}%`, 28, 88, {
+            font: "bold 14px 'Segoe UI', sans-serif",
+            color: this.player.stumbleTimer > 0 ? "#ff2a85" : this.player.isBoosting() ? "#39ff14" : "#a8b8ff",
+            glowColor: this.player.stumbleTimer > 0 ? "#ff2a85" : level.primaryColor,
+            align: "left",
+          });
+
           // Top-center level & progress bar
           Utils.drawNeonText(
             ctx,
@@ -1512,7 +1538,7 @@
             this.drawOverlay(
               ctx,
               "BEAT RACER",
-              "WASD / Arrows: Drive  •  Space ON BEAT: Beat Boost  •  P: Pause",
+              "A / D: Steer  •  W / Up / Space ON BEAT: Accelerate  •  S / Down: Brake",
               "Press ENTER, SPACE, or Click to Start",
               level.primaryColor
             );
